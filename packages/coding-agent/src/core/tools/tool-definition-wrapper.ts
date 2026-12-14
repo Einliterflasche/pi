@@ -17,6 +17,7 @@ export type TypeBoxAgentTool<TParams extends TSchema = TSchema, TDetails = any> 
 		params: Static<TParams>,
 		signal?: AbortSignal,
 		onUpdate?: AgentToolUpdateCallback<TDetails>,
+		ctx?: ExtensionToolContext,
 	) => Promise<AgentToolResult<TDetails>>;
 };
 
@@ -43,7 +44,7 @@ export function wrapToolDefinition<TDetails = unknown>(
 				params,
 				signal,
 				onUpdate,
-				ctx ?? (ctxFactory?.(toolCallId, signal) as ExtensionToolContext),
+				ctx ?? ctxFactory?.(toolCallId, signal) ?? (undefined as unknown as ExtensionToolContext),
 			),
 	};
 }

@@ -503,6 +503,11 @@ export class Editor implements Component, Focusable {
 		return this.findCurrentVisualLine(layout) === layout.rows.length - 1;
 	}
 
+	/** Handle Down on the last visual line when not browsing history. */
+	protected handleCursorDownAtBottom(): void {
+		this.moveToLineEnd();
+	}
+
 	private navigateHistory(direction: 1 | -1): void {
 		this.lastAction = null;
 		if (this.history.length === 0) return;
@@ -963,13 +968,12 @@ export class Editor implements Component, Focusable {
 			return;
 		}
 		if (kb.matches(data, "tui.editor.cursorDown")) {
-			if (this.historyIndex > -1 && this.isOnLastVisualLine()) {
-				this.navigateHistory(1);
-			} else if (this.isOnLastVisualLine()) {
-				// Already at bottom - jump to end of line
-				this.moveToLineEnd();
-			} else {
+			if (!this.isOnLastVisualLine()) {
 				this.moveCursor(1, 0);
+			} else if (this.historyIndex > -1) {
+				this.navigateHistory(1);
+			} else {
+				this.handleCursorDownAtBottom();
 			}
 			return;
 		}

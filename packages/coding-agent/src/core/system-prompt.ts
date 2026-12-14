@@ -134,6 +134,11 @@ function buildRules(
 	for (const rule of promptGuidelines) addRule(rule);
 	addRule("Be concise in your responses");
 	addRule("Show file paths clearly when working with files");
+	if (selectedTools.includes("await_job") && selectedTools.includes("abort_job")) {
+		addRule(
+			"Every tool accepts an optional `blocking: boolean | null` parameter (default null). false = start as background job, null = start as blocking tool call and turn into background job if it takes longer than a short timeout. Only use blocking: true or await_job when you can't continue with the work while waiting for the result.",
+		);
+	}
 	return rules.map((rule) => `- ${rule}`).join("\n");
 }
 

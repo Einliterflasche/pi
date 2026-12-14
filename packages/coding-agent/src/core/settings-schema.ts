@@ -367,6 +367,13 @@ export const SettingsSchema = Type.Object(
 					"Initial tool selection. Plain names replace the inherited selection; +name and -name entries add or remove tools.",
 			}),
 		),
+		autoBackgroundAfterMs: Type.Optional(
+			Type.Number({
+				description:
+					"Milliseconds a tool call with unspecified blocking may run before it is moved to a background job. 0 disables auto-detach.",
+				minimum: 0,
+			}),
+		),
 		doubleEscapeAction: Type.Optional(
 			Type.Union([Type.Literal("fork"), Type.Literal("tree"), Type.Literal("none")], {
 				description: "Action for double-escape with an empty editor.",

@@ -80,3 +80,7 @@ Review exported or shared sessions first. They can contain prompts, model respon
 Run `/bug [description]` to prepare a private report for the Pi developers. You can include the session transcript, omit it, or ask the current model to summarize the problem. Review any transcript or generated summary because it can contain sensitive conversation data.
 
 The report includes environment and provider configuration without credential values, plus recorded error diagnostics. Upload it through `radius.pi.dev` or export the same report as a zip to inspect and share yourself. Uploads do not require a login; Radius authentication attributes the report to your account so the developers can follow up. If an upload fails, Pi offers to export the zip.
+
+## Background jobs
+
+Background jobs are in-memory. Each job automatically delivers its output, error, or cancellation to the owning session as a `job_result` message. This starts an idle session or queues the message for a busy one. `await_job` waits for settlement and returns status only. The handle and delivered output persist in the transcript, but the live job registry does not survive replacement, reload, or restart. Pi keeps each job's input and logs available until the session is disposed, replaced, reloaded, or reset. It then cancels running jobs and removes the job directories. On exit Pi also attempts cleanup. At startup Pi removes abandoned job directories older than 24 hours when it can confirm their owner process is gone.

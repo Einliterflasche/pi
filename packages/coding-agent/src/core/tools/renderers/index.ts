@@ -39,6 +39,9 @@ export function createAllToolRenderers(): Record<ToolName, ToolRenderers> {
 		grep: grepRenderers,
 		find: findRenderers,
 		ls: lsRenderers,
+		await_job: {},
+		abort_job: {},
+		list_jobs: {},
 	};
 }
 

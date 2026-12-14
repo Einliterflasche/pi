@@ -1048,6 +1048,7 @@ describe("agentLoop with AgentMessage", () => {
 		// The user aborts while a hook decides about the second call, for example at a permission prompt.
 		const hookCalls: string[] = [];
 		const config: Partial<AgentLoopConfig> = {
+			toolExecution: "parallel",
 			beforeToolCall: async ({ toolCall }) => {
 				hookCalls.push(toolCall.id);
 				if (toolCall.id === "tool-2") controller.abort();

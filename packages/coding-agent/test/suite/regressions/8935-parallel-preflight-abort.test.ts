@@ -31,6 +31,7 @@ describe("#8935 parallel preflight abort", () => {
 		};
 		const harness = await createHarness({
 			tools: [externalWrite],
+			toolExecution: "parallel",
 			extensionFactories: [
 				(pi) => {
 					pi.on("tool_call", async (event, ctx) => {

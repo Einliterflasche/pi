@@ -168,6 +168,7 @@ import { ExtensionEditorComponent } from "./components/extension-editor.ts";
 import { ExtensionInputComponent } from "./components/extension-input.ts";
 import { ExtensionSelectorComponent } from "./components/extension-selector.ts";
 import { FooterComponent, formatTokens } from "./components/footer.ts";
+import { JobSelectorComponent } from "./components/job-selector.ts";
 import { formatKeyText, keyDisplayText, keyHint, keyText, rawKeyHint } from "./components/keybinding-hints.ts";
 import { LoginDialogComponent } from "./components/login-dialog.ts";
 import { createMarkdownTransform } from "./components/markdown-transform.ts";
@@ -643,6 +644,9 @@ export class InteractiveMode {
 
 	// Tool execution tracking: toolCallId -> component
 	private pendingTools = new Map<string, ToolExecutionComponent>();
+	// Background job rows: job id -> component. Detached jobs outlive the model-facing tool call.
+	private backgroundJobs = new Map<string, ToolExecutionComponent>();
+	private jobSelector?: JobSelectorComponent;
 
 	// Tool output expansion state
 	private toolOutputExpanded = false;
@@ -2463,6 +2467,7 @@ export class InteractiveMode {
 		this.streamingComponent = undefined;
 		this.streamingMessage = undefined;
 		this.pendingTools.clear();
+		this.backgroundJobs.clear();
 		this.renderInitialMessages();
 	}
 
@@ -2791,6 +2796,7 @@ export class InteractiveMode {
 			this.customFooter.dispose();
 		}
 
+		if (this.footer.focused) this.ui.setFocus(this.editor);
 		this.footerContainer.clear();
 		if (factory) {
 			// Create and add custom footer, passing the data provider
@@ -3153,6 +3159,9 @@ export class InteractiveMode {
 				if (!customEditor.onCtrlD) {
 					customEditor.onCtrlD = () => this.defaultEditor.onCtrlD?.();
 				}
+				if (!customEditor.onFocusFooter) {
+					customEditor.onFocusFooter = this.defaultEditor.onFocusFooter;
+				}
 				if (!customEditor.onPasteImage) {
 					customEditor.onPasteImage = () => this.defaultEditor.onPasteImage?.();
 				}
@@ -3347,6 +3356,19 @@ export class InteractiveMode {
 			}
 		};
 
+		this.defaultEditor.onFocusFooter = () => {
+			if (this.customFooter || !this.footer.hasWidgets) return false;
+			this.ui.setFocus(this.footer);
+			this.ui.requestRender();
+			return true;
+		};
+		this.footer.onReturnToEditor = (data) => {
+			this.ui.setFocus(this.editor);
+			if (data !== undefined) this.editor.handleInput(data);
+			this.ui.requestRender();
+		};
+		this.footer.onOpenJobs = () => this.showJobSelector();
+
 		// Register app action handlers
 		this.defaultEditor.onAction("app.clear", () => this.handleCtrlC());
 		this.defaultEditor.onCtrlD = () => this.handleCtrlD();
@@ -3512,6 +3534,11 @@ export class InteractiveMode {
 				this.editor.setText("");
 				return;
 			}
+			if (text === "/jobs") {
+				this.editor.setText("");
+				this.showJobSelector();
+				return;
+			}
 			if (text === "/changelog") {
 				this.handleChangelogCommand();
 				this.editor.setText("");
@@ -3657,6 +3684,7 @@ export class InteractiveMode {
 	}
 
 	private subscribeToAgent(): void {
+		this.refreshBackgroundJobs();
 		this.unsubscribe = this.session.subscribe(async (event) => {
 			await this.handleEvent(event);
 		});
@@ -3913,6 +3941,78 @@ export class InteractiveMode {
 					this.pendingTools.delete(event.toolCallId);
 					this.ui.requestRender();
 				}
+				break;
+			}
+
+			case "job_started": {
+				const job = event.job;
+				let component = this.backgroundJobs.get(job.id);
+				if (!component) {
+					component = new ToolExecutionComponent(
+						job.toolName,
+						job.toolCallId,
+						{},
+						{
+							showImages: this.settingsManager.getShowImages(),
+							imageWidthCells: this.settingsManager.getImageWidthCells(),
+							outputPad: this.outputPad,
+						},
+						this.getRegisteredToolDefinition(job.toolName),
+						this.ui,
+						this.sessionManager.getCwd(),
+					);
+					component.setExpanded(this.toolOutputExpanded);
+					this.chatContainer.addChild(component);
+					this.backgroundJobs.set(job.id, component);
+					component.markExecutionStarted();
+				}
+				const logText = job.files
+					? `Logs: ${job.files.directory}`
+					: job.filesError
+						? `Logs unavailable: ${job.filesError}`
+						: "";
+				component.updateResult(
+					{
+						content: [
+							{ type: "text", text: `Job ${job.id} running (${job.toolName})${logText ? `\n${logText}` : ""}` },
+						],
+						details: {},
+						isError: false,
+					},
+					true,
+				);
+				this.refreshBackgroundJobs();
+				break;
+			}
+
+			case "job_update": {
+				if (this.jobSelector && !event.partialResult) this.jobSelector.updateJobs(this.getActiveJobs());
+				const component = this.backgroundJobs.get(event.job.id);
+				if (component) {
+					if (event.partialResult) {
+						component.updateResult({ ...event.partialResult, isError: false }, true);
+					} else if (event.job.status === "cancelling") {
+						component.updateResult(
+							{
+								content: [{ type: "text", text: `Job ${event.job.id} cancelling (${event.job.toolName})` }],
+								details: {},
+								isError: false,
+							},
+							true,
+						);
+					}
+				}
+				if (component || this.jobSelector) this.ui.requestRender();
+				break;
+			}
+
+			case "job_finished": {
+				const component = this.backgroundJobs.get(event.job.id);
+				if (component) {
+					component.updateResult({ ...event.result, isError: event.isError, durationMs: event.job.durationMs });
+					this.backgroundJobs.delete(event.job.id);
+				}
+				this.refreshBackgroundJobs();
 				break;
 			}
 
@@ -4298,6 +4398,7 @@ export class InteractiveMode {
 		options: { updateFooter?: boolean; populateHistory?: boolean } = {},
 	): void {
 		this.pendingTools.clear();
+		this.backgroundJobs.clear();
 		const renderedPendingTools = new Map<string, ToolExecutionComponent>();
 		// Cache misses are not persisted, unlike successful cache-warming usage.
 		// Re-derive them and inject them after the assistant messages that paid for them.
@@ -5717,6 +5818,46 @@ export class InteractiveMode {
 		});
 	}
 
+	private getActiveJobs() {
+		// Transcript rebuilds clear the job rows, but the session's detached jobs keep running.
+		return this.agent.jobs.list().filter((job) => job.status === "running" || job.status === "cancelling");
+	}
+
+	private refreshBackgroundJobs(): void {
+		const jobs = this.getActiveJobs();
+		this.footer.jobCount = jobs.length;
+		if (!this.footer.hasWidgets && this.footer.focused) this.ui.setFocus(this.editor);
+		this.jobSelector?.updateJobs(jobs);
+		this.ui.requestRender();
+	}
+
+	private showJobSelector(): void {
+		this.showSelector((done) => {
+			const jobs = this.agent.jobs;
+			const selector = new JobSelectorComponent(this.getActiveJobs(), {
+				close: () => {
+					done();
+					this.ui.requestRender();
+				},
+				getJob: (id) => jobs.get(id),
+				getMessages: () => this.session.messages,
+				abort: (id) => {
+					void jobs.cancelJob(id, { timeoutMs: 1000 }).catch((error) => this.showError(String(error)));
+				},
+				requestRender: () => this.ui.requestRender(),
+			});
+			this.jobSelector = selector;
+			return {
+				component: selector,
+				focus: selector,
+				dispose: () => {
+					selector.dispose();
+					this.jobSelector = undefined;
+				},
+			};
+		});
+	}
+
 	private showModelSelector(initialSearchInput?: string): void {
 		this.showSelector((done) => {
 			const selectModel = async (model: Model<any>, persist: boolean) => {
@@ -6937,6 +7078,9 @@ export class InteractiveMode {
 				dismissReloadBox(previousEditor as Component);
 			}
 			this.showError(`Reload failed: ${error instanceof Error ? error.message : String(error)}`);
+		} finally {
+			// Reload clears the job registry without emitting job_finished.
+			this.refreshBackgroundJobs();
 		}
 	}
 

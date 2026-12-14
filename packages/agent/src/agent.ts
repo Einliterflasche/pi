@@ -10,10 +10,11 @@ import {
 	type TextContent,
 	type ThinkingBudgets,
 	type Transport,
-	toToolDeclaration,
 } from "@earendil-works/pi-ai";
 import { runAgentLoop, runAgentLoopContinue } from "./agent-loop.ts";
 import { getDefaultStreamFn } from "./stream-fn.ts";
+import { declareToolsForModel } from "./tool-control.ts";
+import { ToolJobManager, validateAutoBackgroundAfterMs } from "./tool-jobs.ts";
 import type {
 	AfterToolCallContext,
 	AfterToolCallResult,
@@ -32,6 +33,7 @@ import type {
 	QueueMode,
 	StreamFn,
 	ToolExecutionMode,
+	ToolJobFileStore,
 } from "./types.ts";
 
 export type { QueueMode } from "./types.ts";
@@ -83,7 +85,7 @@ export type AgentInitialState = Partial<
 function createMutableAgentState(initialState?: AgentInitialState): MutableAgentState {
 	let tools = initialState?.tools?.slice() ?? [];
 	let messages = initialState?.messages?.slice() ?? [];
-	const initialMessage = createInitialSystemMessage(initialState?.systemPrompt, tools.map(toToolDeclaration));
+	const initialMessage = createInitialSystemMessage(initialState?.systemPrompt, declareToolsForModel(tools, true));
 	if (messages[0]?.role !== "system" && initialMessage) messages.unshift(initialMessage);
 
 	return {
@@ -140,6 +142,10 @@ export interface AgentOptions {
 	transport?: Transport;
 	maxRetryDelayMs?: number;
 	toolExecution?: ToolExecutionMode;
+	/** Delay before a call with unspecified `blocking` auto-detaches. Default 10_000; 0 disables. */
+	autoBackgroundAfterMs?: number;
+	/** File storage for background job logs. Without it job ids and control still work, but no log files exist. */
+	jobFileStore?: ToolJobFileStore;
 	/**
 	 * How requests identify the app to providers, merged field by field over `DEFAULT_AGENT_IDENTITY`
 	 * (`{ attribution: PI_ATTRIBUTION, client: "pi-agent-core" }`). Pass `{ attribution: null }` to send no attribution
@@ -234,10 +240,22 @@ export class Agent {
 	public transport: Transport;
 	/** Optional cap for provider-requested retry delays. */
 	public maxRetryDelayMs?: number;
-	/** Tool execution strategy for assistant messages that contain multiple tool calls. */
+	/** Tool execution strategy for assistant messages that contain multiple tool calls. Default: "sequential". */
 	public toolExecution: ToolExecutionMode;
+	/** Background job registry owned by this agent. Jobs are in-memory and die with the agent/session. */
+	public readonly jobs: ToolJobManager;
+	private _autoBackgroundAfterMs: number;
 	/** Request identity forwarded to the stream function, over `DEFAULT_AGENT_IDENTITY`. */
 	public identity?: ClientIdentity;
+
+	/** Delay before a call with unspecified `blocking` auto-detaches. 0 disables auto-detach. */
+	get autoBackgroundAfterMs(): number {
+		return this._autoBackgroundAfterMs;
+	}
+
+	set autoBackgroundAfterMs(value: number) {
+		this._autoBackgroundAfterMs = validateAutoBackgroundAfterMs(value);
+	}
 
 	constructor(options: AgentOptions) {
 		// Older compiled consumers may omit options or streamFn even though the current API requires them.
@@ -263,7 +281,9 @@ export class Agent {
 		this.thinkingBudgets = runtimeOptions.thinkingBudgets;
 		this.transport = runtimeOptions.transport ?? "auto";
 		this.maxRetryDelayMs = runtimeOptions.maxRetryDelayMs;
-		this.toolExecution = runtimeOptions.toolExecution ?? "parallel";
+		this.toolExecution = runtimeOptions.toolExecution ?? "sequential";
+		this._autoBackgroundAfterMs = validateAutoBackgroundAfterMs(runtimeOptions.autoBackgroundAfterMs ?? 10_000);
+		this.jobs = new ToolJobManager({ fileStore: runtimeOptions.jobFileStore });
 		this.identity = runtimeOptions.identity;
 	}
 
@@ -379,6 +399,7 @@ export class Agent {
 		this._state.errorMessage = undefined;
 		this.clearFollowUpQueue();
 		this.clearSteeringQueue();
+		this.jobs.reset();
 	}
 
 	/** Start a new prompt from text, a single message, or a batch of messages. */
@@ -492,6 +513,9 @@ export class Agent {
 			maxRetryDelayMs: this.maxRetryDelayMs,
 			identity: this.identity,
 			toolExecution: this.toolExecution,
+			jobManager: this.jobs,
+			autoBackgroundAfterMs: this.autoBackgroundAfterMs,
+			getContext: () => this.createContextSnapshot(),
 			beforeToolCall: this.beforeToolCall,
 			afterToolCall: this.afterToolCall,
 			missingToolError: this.missingToolError,

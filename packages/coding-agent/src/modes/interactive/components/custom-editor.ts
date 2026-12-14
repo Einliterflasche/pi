@@ -20,6 +20,8 @@ export class CustomEditor extends Editor {
 	public onEscape?: () => void;
 	public onCtrlD?: () => void;
 	public onPasteImage?: () => void;
+	/** Return true if Down on the last visual line moved focus to a footer widget. */
+	public onFocusFooter?: () => boolean;
 	/** Handler for extension-registered shortcuts. Returns true if handled. */
 	public onExtensionShortcut?: (data: string) => boolean;
 
@@ -31,6 +33,11 @@ export class CustomEditor extends Editor {
 
 	setWorkingStatusIndicator(indicator: StatusIndicator | undefined): void {
 		this.workingStatusIndicator = indicator;
+	}
+
+	protected override handleCursorDownAtBottom(): void {
+		if (!this.isShowingAutocomplete() && this.onFocusFooter?.()) return;
+		super.handleCursorDownAtBottom();
 	}
 
 	protected override renderTopBorder(width: number, hiddenLineCount: number): string {

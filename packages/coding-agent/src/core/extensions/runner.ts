@@ -2,7 +2,7 @@
  * Extension runner - executes extensions and manages their lifecycle.
  */
 
-import type { AgentMessage, AgentTool } from "@earendil-works/pi-agent-core";
+import type { AgentMessage, AgentTool, AgentToolJobContext, ToolJobManager } from "@earendil-works/pi-agent-core";
 import {
 	getCurrentSystemMessage,
 	type ImageContent,
@@ -386,6 +386,13 @@ export class ExtensionRunner {
 		normalizeBuildSystemPromptOptions({ cwd: this.cwd });
 	private executeToolFn: ExtensionContextActions["executeTool"];
 	private getCallableToolsFn: () => readonly AgentTool[] = () => [];
+	private getJobContextFn: (toolCallId: string) => AgentToolJobContext | undefined = () => undefined;
+	private getJobsFn: () => Pick<ToolJobManager, "get" | "list" | "waitForJob" | "cancelJob"> = () => ({
+		get: () => undefined,
+		list: () => [],
+		waitForJob: async (jobId) => ({ kind: "unknown", jobId }),
+		cancelJob: async (jobId) => ({ kind: "unknown", jobId }),
+	});
 	/** Registered MCP servers already reported as unhandled. */
 	private readonly reportedMcpServers = new Set<string>();
 	private newSessionHandler: NewSessionHandler = async () => ({ cancelled: false });
@@ -465,6 +472,8 @@ export class ExtensionRunner {
 			contextActions.getSystemPromptOptions ?? (() => normalizeBuildSystemPromptOptions({ cwd: this.cwd }));
 		this.executeToolFn = contextActions.executeTool;
 		this.getCallableToolsFn = contextActions.getCallableTools ?? (() => []);
+		this.getJobsFn = contextActions.getJobs ?? this.getJobsFn;
+		this.getJobContextFn = contextActions.getJobContext ?? this.getJobContextFn;
 
 		// Servers registered from now on reach the extension that connects them right away. Servers
 		// registered during loading are read on session_start.
@@ -982,6 +991,18 @@ export class ExtensionRunner {
 		const runner = this;
 		// createContext() returns a fresh object, so adding properties does not affect other contexts.
 		return Object.defineProperties(this.createContext() as ExtensionToolContext, {
+			job: {
+				get() {
+					runner.assertActive();
+					return runner.getJobContextFn(toolCallId);
+				},
+			},
+			jobs: {
+				get() {
+					runner.assertActive();
+					return runner.getJobsFn();
+				},
+			},
 			tools: {
 				get() {
 					runner.assertActive();
@@ -1200,8 +1221,23 @@ export class ExtensionRunner {
 		return modified ? currentMessage : undefined;
 	}
 
-	async emitToolResult(event: ToolResultEvent): Promise<ToolResultEventResult | undefined> {
+	/** Context for a tool hook, binding `ctx.signal` to that execution even outside an active run. */
+	private createToolHookContext(signal: AbortSignal | undefined): ExtensionContext {
 		const ctx = this.createContext();
+		if (!signal) return ctx;
+		const runner = this;
+		Object.defineProperty(ctx, "signal", {
+			configurable: true,
+			get() {
+				runner.assertActive();
+				return signal;
+			},
+		});
+		return ctx;
+	}
+
+	async emitToolResult(event: ToolResultEvent, signal?: AbortSignal): Promise<ToolResultEventResult | undefined> {
+		const ctx = this.createToolHookContext(signal);
 		const currentEvent: ToolResultEvent = { ...event };
 		let modified = false;
 
@@ -1259,8 +1295,8 @@ export class ExtensionRunner {
 		};
 	}
 
-	async emitToolCall(event: ToolCallEvent): Promise<ToolCallEventResult | undefined> {
-		const ctx = this.createContext();
+	async emitToolCall(event: ToolCallEvent, signal?: AbortSignal): Promise<ToolCallEventResult | undefined> {
+		const ctx = this.createToolHookContext(signal);
 		let result: ToolCallEventResult | undefined;
 
 		for (const { handlers } of snapshotEventHandlers(this.extensions, "tool_call")) {

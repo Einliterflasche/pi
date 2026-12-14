@@ -231,6 +231,10 @@
       "$ref": "#/$defs/KeybindingValue",
       "description": "Open model selector"
     },
+    "app.jobs.abort": {
+      "$ref": "#/$defs/KeybindingValue",
+      "description": "Abort the selected background job"
+    },
     "app.tools.expand": {
       "$ref": "#/$defs/KeybindingValue",
       "description": "Toggle tool output"

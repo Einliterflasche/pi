@@ -25,6 +25,7 @@ import type { Settings } from "../../src/core/settings-manager.ts";
 import { SettingsManager } from "../../src/core/settings-manager.ts";
 import type { InlineExtension, ResourceLoader } from "../../src/index.ts";
 import { theme } from "../../src/modes/interactive/theme/theme.ts";
+import { createLocalJobFileStore } from "../../src/utils/job-files.ts";
 import {
 	type CreateTestExtensionsResultInput,
 	createTestExtensionsResult,
@@ -122,6 +123,10 @@ export interface HarnessOptions {
 	modelsJson?: Record<string, unknown>;
 	/** Session to continue, for example to test a resume. Default: a new in-memory session. */
 	sessionManager?: SessionManager;
+	/** Override the auto-background delay. Default: 10_000 ms; 0 disables auto-detach. */
+	autoBackgroundAfterMs?: number;
+	/** Override the agent tool execution mode. Default: "sequential". */
+	toolExecution?: "sequential" | "parallel";
 }
 
 export interface Harness {
@@ -203,6 +208,9 @@ export async function createHarness(options: HarnessOptions = {}): Promise<Harne
 			tools: [],
 		},
 		convertToLlm,
+		autoBackgroundAfterMs: options.autoBackgroundAfterMs,
+		jobFileStore: createLocalJobFileStore(),
+		toolExecution: options.toolExecution,
 		onPayload: async (payload) => {
 			const runner = extensionRunnerRef.current;
 			if (!runner?.hasHandlers("before_provider_request")) {

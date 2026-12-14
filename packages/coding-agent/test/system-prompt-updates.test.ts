@@ -46,7 +46,16 @@ describe("system prompt updates", () => {
 			if (head?.role !== "system") throw new Error("expected system message");
 			expect(head.content).toBe("");
 			expect(Object.keys(head.sections ?? {})).toEqual(["preamble", "tools", "rules", "docs", "model", "cwd"]);
-			expect(head.toolsAdded?.map((tool) => tool.name)).toEqual(["read", "bash", "edit", "write"]);
+			expect(head.toolsAdded?.map((tool) => tool.name)).toEqual([
+				"read",
+				"bash",
+				"edit",
+				"write",
+				"await_job",
+				"abort_job",
+				"list_jobs",
+			]);
+			expect(harness.session.systemPrompt).toContain("- list_jobs: List background jobs and their status");
 			expect(getSystemMessageText(head)).toBe(harness.session.systemPrompt);
 		} finally {
 			harness.cleanup();

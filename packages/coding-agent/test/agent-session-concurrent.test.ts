@@ -354,6 +354,7 @@ describe("AgentSession concurrent prompt guard", () => {
 
 		const agent = new Agent({
 			getApiKey: () => "test-key",
+			toolExecution: "parallel",
 			initialState: {
 				model,
 				systemPrompt: "Test",

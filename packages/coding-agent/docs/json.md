@@ -105,6 +105,9 @@ The top-level `usage` is the latest cumulative provider-reported usage for the a
 | `tool_execution_start` | `toolCallId`, `toolName`, `args` | Tool execution started. |
 | `tool_execution_update` | `toolCallId`, `toolName`, `args`, `partialResult` | The tool reported a partial result. |
 | `tool_execution_end` | `toolCallId`, `toolName`, `result`, `isError`, `durationMs` | Tool execution finished. `durationMs` is how long the tool's `execute()` took, measured with a monotonic clock; absent when the tool did not run. |
+| `job_started` | `job` | A tool call detached into a background job (or started with `blocking: false`). |
+| `job_update` | `job`, `partialResult?` | Background job status or partial output changed. |
+| `job_finished` | `job`, `result`, `isError` | Background job actually finished or was cancelled. May arrive outside an active run. |
 
 Use `toolCallId` to correlate the lifecycle. `partialResult` is the latest partial result supplied by the tool. Whether it replaces or extends an earlier update depends on that tool's result contract.
 

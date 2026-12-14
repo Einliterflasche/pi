@@ -165,6 +165,14 @@ export async function runPrintMode(runtimeHost: AgentSessionRuntime, options: Pr
 			}
 		}
 
+		const pendingJobs = session.agent.jobs
+			.list()
+			.filter((job) => job.status === "running" || job.status === "cancelling");
+		if (pendingJobs.length > 0) {
+			console.error(
+				`Cancelling ${pendingJobs.length} background job${pendingJobs.length === 1 ? "" : "s"} still running at exit: ${pendingJobs.map((job) => job.id).join(", ")}`,
+			);
+		}
 		return exitCode;
 	} catch (error: unknown) {
 		console.error(error instanceof Error ? error.message : String(error));

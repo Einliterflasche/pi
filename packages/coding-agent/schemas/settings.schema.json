@@ -492,6 +492,11 @@
       },
       "description": "Initial tool selection. Plain names replace the inherited selection; +name and -name entries add or remove tools."
     },
+    "autoBackgroundAfterMs": {
+      "type": "number",
+      "description": "Milliseconds a tool call with unspecified blocking may run before it is moved to a background job. 0 disables auto-detach.",
+      "minimum": 0
+    },
     "doubleEscapeAction": {
       "anyOf": [
         {

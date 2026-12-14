@@ -125,6 +125,34 @@ describe("FooterComponent width handling", () => {
 		initTheme(undefined, false);
 	});
 
+	it("reserves space for active jobs and marks focus without shifting the label", () => {
+		const footer = new FooterComponent(createSession({ sessionName: "한글".repeat(30) }), createFooterData(1));
+		const location = () => stripAnsi(footer.render(42)[0]);
+		expect(location()).not.toContain("background");
+		footer.jobCount = 1;
+		expect(location()).toMatch(/ • 1 background job$/);
+		footer.jobCount = 12;
+		const unfocused = location();
+		expect(unfocused).toMatch(/ • 12 background jobs$/);
+		footer.focused = true;
+		expect(location()).toBe(unfocused.replace(" • 12", " › 12"));
+		for (let width = 1; width <= 42; width++) {
+			expect(visibleWidth(footer.render(width)[0])).toBeLessThanOrEqual(width);
+		}
+	});
+
+	it("opens jobs on Enter, returns on Up or Escape, and forwards typing to the editor", () => {
+		const footer = new FooterComponent(createSession({ sessionName: "" }), createFooterData(1));
+		footer.jobCount = 2;
+		const events: string[] = [];
+		footer.onOpenJobs = () => events.push("open");
+		footer.onReturnToEditor = (data) => events.push(data ?? "back");
+		for (const key of ["\x1b[B", "\r", "\x1b[A", "\x1b", "x"]) footer.handleInput(key);
+		footer.jobCount = 0;
+		footer.handleInput("\r");
+		expect(events).toEqual(["open", "back", "back", "x", "\r"]);
+	});
+
 	it("keeps all lines within width for wide session names", () => {
 		const width = 93;
 		const session = createSession({ sessionName: "한글".repeat(30) });

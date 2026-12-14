@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+### Breaking Changes
+
+- Tool execution defaults to sequential. Built-in `read`, `grep`, `find`, and `ls` opt into parallel batches; `bash`, `powershell`, `edit`, `write`, extension tools, and MCP tools remain sequential unless explicitly marked `executionMode: "parallel"`. Background jobs do not hold the sequential lane.
+- `await_job` and `abort_job` are enabled by default; default tool loadouts now include them. Tools accept a reserved optional `blocking` parameter (also omitted from `event.input`).
+
 ### Changed
 
 - Changed the Radius MCP install description
@@ -23,6 +28,8 @@
 
 ### Added
 
+- Added background tool jobs: tool calls with omitted `blocking` auto-detach after `autoBackgroundAfterMs` (default 10s; `0` disables), `blocking: false` returns a handle immediately, and `blocking: true` waits indefinitely. A detached call returns a short job id, log paths under `/tmp/pi-job-<id>/` (`stdout.log`, `stderr.log`, `input.json`), and exactly one tool result; the real result is retained and returned by `await_job`. Added `abort_job`, job lifecycle events (`job_started`, `job_update`, `job_finished`) on session/extension/JSON/RPC surfaces, and `autoBackgroundAfterMs` setting/SDK option. Jobs are in-memory, cancel on dispose/reload/replacement/reset, and log files remain on disk. `tool_result` handlers for background jobs receive `blocking`/`jobId` and run when the actual execution settles; nested calls from detached parents retain their originating assistant message and are recorded on the `await_job` result. Background job usage is recorded once as a `tool_job` usage entry. Enabled by default alongside `await_job`/`abort_job`, `list_jobs` lists all retained jobs in the session with their ids, tool names, statuses, blocking modes, and log paths.
+
 - Added the `markdown.showLinkUrls` setting ("Show link URLs" in `/settings`) to print link targets next to clickable links
 - Added `ModelRuntime.dispose()`, which stops a model runtime's catalog refreshes and auth resolution and resolves when its credential writes in progress have finished. `AgentSessionRuntime` calls it on a model runtime that a session replacement retires; a factory that gives every session the same model runtime keeps it usable, and must not return a retired one again ([#11692](https://github.com/earendil-works/pi/issues/11692))
 - Added decision and image models to `models.json`: entries declare them with `"type": "classifier"` or `"type": "image"` and their own `api`, on any provider. Every built-in decision and image API serves providers without an implementation of their own, as the chat APIs do; a provider's own implementation still wins. An entry on a built-in API of another model type is rejected instead of becoming a broken model. Older pi versions ignore `type` and add such an entry as a chat model ([#12140](https://github.com/earendil-works/pi/issues/12140))
@@ -35,6 +42,7 @@
 
 ### Changed
 
+- Updated the system prompt's background-job guidance: optional `blocking: boolean | null` is shown as defaulting to `null`, encourages continuing independent work instead of waiting, and the rule now sits at the bottom of the rules list; removed the duplicate `await_job` guideline.
 - `@` file completion in the editor inserts selected files and folders as plain paths, without the `@` ([#12758](https://github.com/earendil-works/pi/issues/12758))
 - The `powershell` tool sets `POWERSHELL_TELEMETRY_OPTOUT=1` unless the environment already sets it: PowerShell 7 (`pwsh`) skips its startup telemetry, which saves ~25 ms of the ~330 ms each `pwsh` command takes to start
 - Extension and resource paths (settings, `--extension`, package manifests) no longer have their Unicode spaces replaced with ASCII spaces, so `my　extension.ts` (U+3000) loads; leading and trailing whitespace is still trimmed as before. The `normalizeUnicodeSpaces` option of the internal path helpers is removed
@@ -47,6 +55,7 @@
 
 ### Fixed
 
+- The `bash`, `powershell`, `await_job`, and `abort_job` tools now treat a timeout of `0` as no timeout, matching the optional nullable timeout fields that strict-schema models often fill with `0` instead of `null`; negative and non-finite timeouts still fail validation.
 - Fixed the thinking level selectors showing token budgets (`high` as ~16k tokens, `xhigh` as ~32k) that most models do not use: adaptive Claude, GPT-5 and Gemini 3 models take an effort level, and budget-based models send 16k tokens for `xhigh` too. The selectors now describe the levels without token counts
 - Fixed the chat giving no sign that earlier messages are gone after a compaction while the session is open: the redrawn chat started at the first kept message, with the summary further down. The top of the chat now shows a box saying the earlier messages were compacted into the summary below and that `/tree` shows the full history. A reopened session already starts with the summary and shows no box
 - Fixed the `powershell` and `bash` tools on Windows looking their shell up before every command, which started `where.exe` (and for Git outside `Program Files` also `git var`) and blocked pi for ~100 to 250 ms each time: they keep the shell found, including a Store (MSIX) `pwsh.exe`, and look again only once its file is gone (a `pwsh` command took ~456 ms, now ~331 ms). Linux and macOS are unchanged

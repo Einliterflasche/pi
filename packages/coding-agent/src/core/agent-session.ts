@@ -31,6 +31,7 @@ import {
 	runToolCall,
 	type StreamFn,
 	type ThinkingLevel,
+	type ToolJobEvent,
 } from "@earendil-works/pi-agent-core";
 import { contentText, getCurrentSystemMessage, getCurrentTools, retryDelayMs } from "@earendil-works/pi-ai";
 import type {
@@ -119,7 +120,7 @@ import { createToolNameMatcher, isMcpToolName } from "./mcp-servers.ts";
 import { type BashExecutionMessage, type CustomMessage, convertToLlm } from "./messages.ts";
 import { ModelRegistry } from "./model-registry.ts";
 import type { ModelRuntime } from "./model-runtime.ts";
-import { NestedToolCallRunner } from "./nested-tool-calls.ts";
+import { type NestedCallSummary, NestedToolCallRunner } from "./nested-tool-calls.ts";
 import { expandPromptTemplate, type PromptTemplate } from "./prompt-templates.ts";
 import type { ResourceExtensionPaths, ResourceLoader } from "./resource-loader.ts";
 import { exportSessionToJsonl } from "./session-export.ts";
@@ -150,6 +151,7 @@ import {
 } from "./system-prompt.ts";
 import { type BashOperations, createLocalBashOperations } from "./tools/bash.ts";
 import { createAllToolDefinitions } from "./tools/index.ts";
+import { formatJobStatus } from "./tools/job-control.ts";
 import { createToolDefinitionFromAgentTool } from "./tools/tool-definition-wrapper.ts";
 import { addUsageToTotals, combineUsage, createUsageTotals } from "./usage-totals.ts";
 import {
@@ -249,7 +251,8 @@ export type AgentSessionEvent =
 			reason: "manual" | "threshold" | "overflow";
 	  }
 	| { type: "summarization_retry_finished" }
-	| { type: "bash_execution_update"; id?: string; delta: string };
+	| { type: "bash_execution_update"; id?: string; delta: string }
+	| ToolJobEvent;
 
 /** Listener function for agent session events */
 export type AgentSessionEventListener = (event: AgentSessionEvent) => void;
@@ -312,6 +315,8 @@ export interface AgentSessionConfig {
 	extensionRunnerRef?: { current?: ExtensionRunner };
 	/** Session start event metadata emitted when extensions bind to this runtime. */
 	sessionStartEvent?: SessionStartEvent;
+	/** Override the auto-background delay; 0 disables auto-detach. */
+	autoBackgroundAfterMs?: number;
 }
 
 export interface ExtensionBindings {
@@ -438,6 +443,7 @@ export class AgentSession {
 
 	// Event subscription state
 	private _unsubscribeAgent?: () => void;
+	private _unsubscribeJobs?: () => void;
 	private _eventListeners: AgentSessionEventListener[] = [];
 	private _isAgentRunActive = false;
 	private _promptPreflightCount = 0;
@@ -532,6 +538,10 @@ export class AgentSession {
 	private _toolRegistry: Map<string, AgentTool> = new Map();
 	/** Created on the first `ctx.executeTool()` call. */
 	private _nestedToolCalls: NestedToolCallRunner | undefined;
+	/** Nested-call summary waiting to be attached to the model tool result message or job outcome. */
+	private readonly _nestedSummaries = new Map<string, NestedCallSummary>();
+	/** Assistant message that originated a model tool call, retained for background nested calls. */
+	private readonly _assistantByToolCallId = new Map<string, AssistantMessage>();
 	/** Declared tools whose declarations requests leave out, from `prepareLoadout` hooks. */
 	private _hiddenDeclarations: ReadonlySet<string> = new Set();
 	private _toolDefinitions: Map<string, ToolDefinitionEntry> = new Map();
@@ -567,10 +577,14 @@ export class AgentSession {
 		this._excludedTools = config.excludedToolNames ? createToolNameMatcher(config.excludedToolNames) : undefined;
 		this._baseToolsOverride = config.baseToolsOverride;
 		this._sessionStartEvent = config.sessionStartEvent ?? { type: "session_start", reason: "startup" };
+		if (config.autoBackgroundAfterMs !== undefined) {
+			this.agent.autoBackgroundAfterMs = config.autoBackgroundAfterMs;
+		}
 
 		// Always subscribe to agent events for internal handling
 		// (session persistence, extensions, auto-compaction, retry logic)
 		this._unsubscribeAgent = this.agent.subscribe(this._handleAgentEvent);
+		this._unsubscribeJobs = this.agent.jobs.subscribe(this._handleJobEvent);
 		this._installAgentToolHooks();
 		this._installAgentNextTurnRefresh();
 		this._installAgentRequestProjection();
@@ -738,8 +752,8 @@ export class AgentSession {
 	 * happens here instead of in wrappers.
 	 */
 	private _installAgentToolHooks(): void {
-		this.agent.beforeToolCall = (context) => this._beforeToolCall(context);
-		this.agent.afterToolCall = (context) => this._afterToolCall(context);
+		this.agent.beforeToolCall = (context, signal) => this._beforeToolCall(context, undefined, signal);
+		this.agent.afterToolCall = (context, signal) => this._afterToolCall(context, undefined, signal);
 		this.agent.missingToolError = (toolCall) => this._directCallError(toolCall.name);
 	}
 
@@ -772,23 +786,35 @@ export class AgentSession {
 
 	/** `tool_call` handlers. `parentToolCallId` is set for calls another tool made. */
 	private async _beforeToolCall(
-		{ toolCall, args }: BeforeToolCallContext,
+		{ toolCall, args, assistantMessage, blocking }: BeforeToolCallContext,
 		parentToolCallId?: string,
+		hookSignal?: AbortSignal,
 	): Promise<BeforeToolCallResult | undefined> {
+		if (!parentToolCallId) this._assistantByToolCallId.set(toolCall.id, assistantMessage);
 		const runner = this._extensionRunner;
 		if (!runner.hasHandlers("tool_call")) {
+			if (!parentToolCallId && hookSignal?.aborted) this._assistantByToolCallId.delete(toolCall.id);
 			return undefined;
 		}
 
 		try {
-			return await runner.emitToolCall({
-				type: "tool_call",
-				toolName: toolCall.name,
-				toolCallId: toolCall.id,
-				...(parentToolCallId ? { parentToolCallId } : {}),
-				input: args as Record<string, unknown>,
-			});
+			const result = await runner.emitToolCall(
+				{
+					type: "tool_call",
+					toolName: toolCall.name,
+					toolCallId: toolCall.id,
+					...(parentToolCallId ? { parentToolCallId } : {}),
+					blocking,
+					input: args as Record<string, unknown>,
+				},
+				hookSignal,
+			);
+			if (!parentToolCallId && (result?.block || hookSignal?.aborted)) {
+				this._assistantByToolCallId.delete(toolCall.id);
+			}
+			return result;
 		} catch (err) {
+			if (!parentToolCallId) this._assistantByToolCallId.delete(toolCall.id);
 			if (err instanceof Error) {
 				throw err;
 			}
@@ -798,23 +824,36 @@ export class AgentSession {
 
 	/** `tool_result` handlers and image normalization. `parentToolCallId` is set for calls another tool made. */
 	private async _afterToolCall(
-		{ toolCall, args, result, isError }: AfterToolCallContext,
+		{ toolCall, args, result, isError, blocking, jobId }: AfterToolCallContext,
 		parentToolCallId?: string,
+		hookSignal?: AbortSignal,
 	): Promise<AfterToolCallResult | undefined> {
+		if (!parentToolCallId) {
+			// The tool's execute() has settled, so every nested call it made is finished. Keep the record
+			// until the matching model result message or background job finalization consumes it.
+			const summary = this._nestedToolCalls?.takeRecord(toolCall.id);
+			if (summary) this._nestedSummaries.set(toolCall.id, summary);
+			this._assistantByToolCallId.delete(toolCall.id);
+		}
 		const runner = this._extensionRunner;
 		const hookResult = runner.hasHandlers("tool_result")
-			? await runner.emitToolResult({
-					type: "tool_result",
-					toolName: toolCall.name,
-					toolCallId: toolCall.id,
-					...(parentToolCallId ? { parentToolCallId } : {}),
-					input: args as Record<string, unknown>,
-					content: result.content,
-					details: result.details,
-					...(result.structuredContent === undefined ? {} : { structuredContent: result.structuredContent }),
-					isError,
-					usage: result.usage,
-				})
+			? await runner.emitToolResult(
+					{
+						type: "tool_result",
+						toolName: toolCall.name,
+						toolCallId: toolCall.id,
+						...(parentToolCallId ? { parentToolCallId } : {}),
+						blocking,
+						...(jobId === undefined ? {} : { jobId }),
+						input: args as Record<string, unknown>,
+						content: result.content,
+						details: result.details,
+						...(result.structuredContent === undefined ? {} : { structuredContent: result.structuredContent }),
+						isError,
+						usage: result.usage,
+					},
+					hookSignal,
+				)
 			: undefined;
 
 		const content = hookResult?.content ?? result.content ?? [];
@@ -851,9 +890,10 @@ export class AgentSession {
 	): Promise<AgentToolCallOutcome> {
 		this._nestedToolCalls ??= new NestedToolCallRunner({
 			getTools: () => this._getCallableTools(),
-			isSequential: () => this.agent.toolExecution === "sequential",
+			// Nested calls do not inherit the global default; only an explicit sequential tool serializes them.
+			isSequential: () => false,
 			runToolCall: (toolCall, parentId, signal, onUpdate) => {
-				const assistantMessage = this._findLastAssistantMessage();
+				const assistantMessage = this._assistantByToolCallId.get(parentId);
 				if (!assistantMessage) {
 					return Promise.resolve({
 						toolCall,
@@ -861,14 +901,17 @@ export class AgentSession {
 						isError: true,
 					});
 				}
+				this._assistantByToolCallId.set(toolCall.id, assistantMessage);
 				return runToolCall(toolCall, {
 					tools: this._getCallableTools(),
 					assistantMessage,
 					context: { messages: this.agent.state.messages, tools: this.agent.state.tools },
-					beforeToolCall: (context) => this._beforeToolCall(context, parentId),
-					afterToolCall: (context) => this._afterToolCall(context, parentId),
+					beforeToolCall: (context, hookSignal) => this._beforeToolCall(context, parentId, hookSignal),
+					afterToolCall: (context, hookSignal) => this._afterToolCall(context, parentId, hookSignal),
 					signal,
 					onUpdate,
+				}).finally(() => {
+					this._assistantByToolCallId.delete(toolCall.id);
 				});
 			},
 			emit: async (event) => {
@@ -1220,17 +1263,24 @@ export class AgentSession {
 		// An abort requested while the run was starting, e.g. during before_agent_start, stops it
 		// here. agent_start is awaited before the first request.
 		if (event.type === "agent_start" && this._agentRunAbortRequested) this.agent.abort();
-		// Record the calls a tool made through ctx.executeTool() and their usage on its result message.
-		if (this._nestedToolCalls) {
-			if (event.type === "message_start" && event.message.role === "toolResult") {
-				const message = event.message;
-				const summary = this._nestedToolCalls.takeRecord(message.toolCallId);
-				if (summary?.calls) message.nestedCalls = summary.calls;
-				if (summary?.usage) {
+		// Attach nested-call records to their model tool result message. Background job results are
+		// consumed by _handleJobEvent instead, after the actual tool finished.
+		if (event.type === "message_start" && event.message.role === "toolResult") {
+			const message = event.message;
+			const details = message.details;
+			const isBackgroundHandle =
+				typeof details === "object" &&
+				details !== null &&
+				!Array.isArray(details) &&
+				"jobHandle" in details &&
+				details.jobHandle === true;
+			const summary = isBackgroundHandle ? undefined : this._nestedSummaries.get(message.toolCallId);
+			if (summary) {
+				this._nestedSummaries.delete(message.toolCallId);
+				if (summary.calls) message.nestedCalls = summary.calls;
+				if (summary.usage) {
 					message.usage = message.usage ? combineUsage(message.usage, summary.usage) : summary.usage;
 				}
-			} else if (event.type === "agent_end") {
-				this._nestedToolCalls.clear();
 			}
 		}
 		// When a user message starts, check if it's from either queue and remove it BEFORE emitting
@@ -1257,6 +1307,11 @@ export class AgentSession {
 				this._queuedMessagesWithImages.delete(event.message);
 				await this._normalizeQueuedMessageImages(event.message);
 			}
+		}
+
+		if (event.type === "tool_execution_end" && !this.agent.jobs.getJobContext(event.toolCallId)) {
+			// Immediate errors (validation, abort, block) have no afterToolCall hook; drop their origin map here.
+			this._assistantByToolCallId.delete(event.toolCallId);
 		}
 
 		// Emit to extensions first, then notify public listeners.
@@ -1316,6 +1371,61 @@ export class AgentSession {
 			this._flushPendingCustomMessages();
 		}
 	};
+
+	/** Background job lifecycle, outside the active agent run. */
+	private _handleJobEvent = async (event: ToolJobEvent): Promise<void> => {
+		if (event.type === "job_finished") {
+			const summary = this._nestedSummaries.get(event.job.toolCallId);
+			if (summary) {
+				this._nestedSummaries.delete(event.job.toolCallId);
+				if (summary.calls) event.result.nestedCalls = summary.calls;
+				if (summary.usage) {
+					event.result.usage = event.result.usage
+						? combineUsage(event.result.usage, summary.usage)
+						: summary.usage;
+				}
+			}
+			if (event.result.usage) {
+				const model = this.model;
+				const entry = this.sessionManager.appendUsage(
+					"tool_job",
+					model?.provider ?? "unknown",
+					model?.id ?? "unknown",
+					event.result.usage,
+					`job ${event.job.id} (${event.job.toolName})`,
+				);
+				this._emit({ type: "entry_appended", entry });
+			}
+			this._agentTree.notifyJob(this, event);
+			// An idle delivery starts a run. Job finalization must not wait for that run.
+			void this._deliverJobResult(event).catch((error: unknown) => this.reportAgentRunError(error, "job_finished"));
+		}
+		await this._extensionRunner.emit(event);
+		this._emit(event);
+	};
+
+	private async _deliverJobResult({
+		job,
+		result,
+		isError,
+	}: Extract<ToolJobEvent, { type: "job_finished" }>): Promise<void> {
+		if (this.isCompacting && !this.isStreaming) {
+			await this.waitForIdle();
+			if (!this.agent.jobs.get(job.id)) return;
+		}
+		await this.sendCustomMessage(
+			{
+				customType: "job_result",
+				display: true,
+				content: [
+					{ type: "text", text: `[${formatJobStatus(job.id, job.toolName, job.status, isError)}]\n` },
+					...result.content,
+				],
+				details: { jobId: job.id, isError, status: job.status },
+			},
+			{ triggerTurn: true },
+		);
+	}
 
 	private _willRetryAfterAgentEnd(event: Extract<AgentEvent, { type: "agent_end" }>): boolean {
 		if (this._agentRunAbortRequested) return false;
@@ -1540,6 +1650,11 @@ export class AgentSession {
 			// Dispose must succeed even if an abort hook throws.
 		}
 
+		this.agent.jobs.dispose();
+		this._unsubscribeJobs?.();
+		this._unsubscribeJobs = undefined;
+		this._nestedSummaries.clear();
+		this._assistantByToolCallId.clear();
 		this._extensionRunner.invalidate(
 			"This extension ctx is stale after session replacement or reload. Do not use a captured pi or command ctx after ctx.newSession(), ctx.fork(), ctx.switchSession(), or ctx.reload(). For newSession, fork, and switchSession, move post-replacement work into withSession and use the ctx passed to withSession. For reload, do not use the old ctx after await ctx.reload().",
 		);
@@ -3746,6 +3861,8 @@ export class AgentSession {
 				getSystemPromptOptions: () => this._currentBaseSystemPromptOptions(),
 				executeTool: (callerId, name, args, options) => this._executeNestedToolCall(callerId, name, args, options),
 				getCallableTools: () => this._getCallableTools(),
+				getJobs: () => this.agent.jobs,
+				getJobContext: (toolCallId) => this.agent.jobs.getJobContext(toolCallId),
 			},
 			{
 				registerProvider: (name, config) => {
@@ -3929,7 +4046,7 @@ export class AgentSession {
 
 		const defaultActiveToolNames = this._baseToolsOverride
 			? Object.keys(this._baseToolsOverride)
-			: ["read", "bash", "edit", "write"];
+			: ["read", "bash", "edit", "write", "await_job", "abort_job", "list_jobs"];
 		const baseActiveToolNames = options.activeToolNames ?? defaultActiveToolNames;
 		this._refreshToolRegistry({
 			activeToolNames: baseActiveToolNames,
@@ -3945,6 +4062,10 @@ export class AgentSession {
 			throw new Error("Wait for compaction to finish before reloading.");
 		}
 
+		// Cancel in-memory jobs before extension contexts are invalidated; late hooks must not run.
+		this.agent.jobs.reset();
+		this._nestedSummaries.clear();
+		this._assistantByToolCallId.clear();
 		const oldRunner = this._extensionRunner;
 		const previousFlagValues = oldRunner.getFlagValues();
 		await emitSessionShutdownEvent(oldRunner, { type: "session_shutdown", reason: "reload" });

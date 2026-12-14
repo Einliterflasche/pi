@@ -12,10 +12,14 @@ import type {
 	AgentMessage,
 	AgentTool,
 	AgentToolCallOutcome,
+	AgentToolJobContext,
 	AgentToolResult,
 	AgentToolUpdateCallback,
 	ThinkingLevel,
+	ToolCallBlocking,
 	ToolExecutionMode,
+	ToolJobEvent,
+	ToolJobManager,
 } from "@earendil-works/pi-agent-core";
 import type {
 	Api,
@@ -111,6 +115,9 @@ export type {
 	SystemPromptModel,
 } from "../system-prompt.ts";
 export type { AgentToolResult, AgentToolUpdateCallback, ToolExecutionMode };
+export type JobStartedEvent = Extract<ToolJobEvent, { type: "job_started" }>;
+export type JobUpdateEvent = Extract<ToolJobEvent, { type: "job_update" }>;
+export type JobFinishedEvent = Extract<ToolJobEvent, { type: "job_finished" }>;
 export type { AppKeybinding, KeybindingsManager } from "../keybindings.ts";
 
 // ============================================================================
@@ -412,6 +419,10 @@ export interface ExecuteToolOptions {
  * created with `createBashTool()` and run in a plain `Agent` or called directly, gets no context.
  */
 export interface ExtensionToolContext extends ExtensionContext {
+	/** Background job execution context, present for model-issued calls. */
+	readonly job?: AgentToolJobContext;
+	/** In-memory job registry for `await_job`, `abort_job`, and `list_jobs`. */
+	readonly jobs: Pick<ToolJobManager, "get" | "list" | "waitForJob" | "cancelJob">;
 	/** Tools {@link executeTool} can call. */
 	readonly tools: readonly AgentTool[];
 	/**
@@ -1258,6 +1269,8 @@ interface ToolCallEventBase {
 	toolCallId: string;
 	/** Set when another tool (for example a codemode script) issued this call. */
 	parentToolCallId?: string;
+	/** Background control specified by the model, normalized to true/false/null. */
+	blocking?: ToolCallBlocking;
 }
 
 export interface BashToolCallEvent extends ToolCallEventBase {
@@ -1328,6 +1341,10 @@ interface ToolResultEventBase {
 	toolCallId: string;
 	/** Set when another tool (for example a codemode script) issued this call. */
 	parentToolCallId?: string;
+	/** Background control specified by the model, normalized to true/false/null. */
+	blocking?: ToolCallBlocking;
+	/** Background job id for a model-issued call. */
+	jobId?: string;
 	input: Record<string, unknown>;
 	content: (TextContent | ImageContent)[];
 	/**
@@ -1492,7 +1509,8 @@ export type ExtensionEvent =
 	| UserBashEvent
 	| InputEvent
 	| ToolCallEvent
-	| ToolResultEvent;
+	| ToolResultEvent
+	| ToolJobEvent;
 
 // ============================================================================
 // Event Results
@@ -1743,6 +1761,9 @@ export interface ExtensionAPI {
 	on(event: "thinking_level_select", handler: ExtensionHandler<ThinkingLevelSelectEvent>): () => void;
 	on(event: "tool_call", handler: ExtensionHandler<ToolCallEvent, ToolCallEventResult>): () => void;
 	on(event: "tool_result", handler: ExtensionHandler<ToolResultEvent, ToolResultEventResult>): () => void;
+	on(event: "job_started", handler: ExtensionHandler<JobStartedEvent>): () => void;
+	on(event: "job_update", handler: ExtensionHandler<JobUpdateEvent>): () => void;
+	on(event: "job_finished", handler: ExtensionHandler<JobFinishedEvent>): () => void;
 	on(event: "user_bash", handler: ExtensionHandler<UserBashEvent, UserBashEventResult>): () => void;
 	on(event: "input", handler: ExtensionHandler<InputEvent, InputEventResult>): () => void;
 
@@ -2304,6 +2325,10 @@ export interface ExtensionContextActions {
 	) => Promise<AgentToolCallOutcome>;
 	/** Backs `ExtensionToolContext.tools`. */
 	getCallableTools?: () => readonly AgentTool[];
+	/** Backs `ExtensionToolContext.jobs`. */
+	getJobs?: () => Pick<ToolJobManager, "get" | "list" | "waitForJob" | "cancelJob">;
+	/** Backs `ExtensionToolContext.job` for the actively executing tool call. */
+	getJobContext?: (toolCallId: string) => AgentToolJobContext | undefined;
 }
 
 /**

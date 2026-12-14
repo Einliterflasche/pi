@@ -15,6 +15,7 @@ import type {
 	Usage,
 } from "@earendil-works/pi-ai";
 import type { Static } from "@earendil-works/pi-schema";
+import type { ToolJobManager } from "./tool-jobs.ts";
 
 /**
  * Stream function used by the agent loop. `Models.streamSimple` satisfies
@@ -45,6 +46,104 @@ export type StreamFn = (
  *   while tool-result message artifacts are emitted later in assistant source order.
  */
 export type ToolExecutionMode = "sequential" | "parallel";
+
+/**
+ * Tri-state background control for one tool call.
+ * - true: wait indefinitely.
+ * - false: return a background job handle immediately.
+ * - null: unspecified; wait, but auto-detach after the configured delay.
+ */
+export type ToolCallBlocking = boolean | null;
+
+/** Job lifecycle state. Background jobs start running immediately; queued is reserved for future scheduling. */
+export type ToolJobStatus = "queued" | "running" | "cancelling" | "completed" | "cancelled";
+
+export type ToolJobStream = "stdout" | "stderr";
+
+/** Paths of the files a background job exposes to the model. */
+export interface ToolJobFiles {
+	directory: string;
+	inputPath: string;
+	stdoutPath: string;
+	stderrPath: string;
+}
+
+/** Public, serializable snapshot of a background job. */
+export interface ToolJobInfo {
+	id: string;
+	toolCallId: string;
+	toolName: string;
+	status: ToolJobStatus;
+	blocking: ToolCallBlocking;
+	startedAt: number;
+	finishedAt?: number;
+	durationMs?: number;
+	files?: ToolJobFiles;
+	filesError?: string;
+}
+
+/** Events emitted for background jobs outside the model-facing tool-call lifecycle. */
+export type ToolJobEvent =
+	| { type: "job_started"; job: ToolJobInfo }
+	| { type: "job_update"; job: ToolJobInfo; partialResult?: AgentToolResult<any> }
+	| {
+			type: "job_finished";
+			job: ToolJobInfo;
+			result: AgentToolResult<any>;
+			isError: boolean;
+	  };
+
+/** Outcome stored for a completed or cancelled job. */
+export interface ToolJobOutcome {
+	result: AgentToolResult<any>;
+	isError: boolean;
+}
+
+export type ToolJobWaitResult =
+	| { kind: "unknown"; jobId: string }
+	| { kind: "running"; job: ToolJobInfo }
+	| { kind: "settled"; job: ToolJobInfo; outcome: ToolJobOutcome };
+
+export type ToolJobAbortResult =
+	| { kind: "unknown"; jobId: string }
+	| { kind: "cancelling"; job: ToolJobInfo }
+	| { kind: "finished"; job: ToolJobInfo };
+
+/** File handle created by an app-provided file store. The core package stays browser-safe. */
+export interface ToolJobFileHandle {
+	id: string;
+	files: ToolJobFiles;
+	write(stream: ToolJobStream, data: Uint8Array): void;
+	/** Flush and close files; reports a log error without throwing. */
+	close(): Promise<string | undefined>;
+	/** Best-effort removal of unused files or logs whose owning session ended. */
+	discard(): Promise<void>;
+}
+
+/** Input to a job file store when a job needs its temporary directory. */
+export interface ToolJobFileStoreInput {
+	suggestedId: string;
+	toolCallId: string;
+	toolName: string;
+	args: unknown;
+	blocking: ToolCallBlocking;
+}
+
+/** App-provided file storage for job logs. */
+export interface ToolJobFileStore {
+	createJobFiles(input: ToolJobFileStoreInput): Promise<ToolJobFileHandle>;
+}
+
+/** Context a tool receives for the job that is executing it. */
+export interface AgentToolJobContext {
+	readonly id: string;
+	/** True while this call is (or was) attached to the model-facing call. */
+	readonly attached: boolean;
+	/** Create the job directory and files now. No-op for explicitly blocking calls. */
+	ensureFiles(): Promise<ToolJobFiles | undefined>;
+	/** Write a raw output stream chunk. No-op when logs are unavailable or disabled. */
+	writeOutput(stream: ToolJobStream, data: Uint8Array): void;
+}
 
 /**
  * Controls how many queued user messages are injected when the agent loop reaches a queue drain point.
@@ -109,8 +208,10 @@ export interface BeforeToolCallContext {
 	assistantMessage: AssistantMessage;
 	/** The raw tool call block from `assistantMessage.content`. */
 	toolCall: AgentToolCall;
-	/** Validated tool arguments for the target tool schema. */
+	/** Validated tool arguments for the target tool schema, without the reserved `blocking` property. */
 	args: unknown;
+	/** Normalized tri-state background control. */
+	blocking: ToolCallBlocking;
 	/** Current agent context at the time the tool call is prepared. */
 	context: AgentContext;
 }
@@ -121,8 +222,12 @@ export interface AfterToolCallContext {
 	assistantMessage: AssistantMessage;
 	/** The raw tool call block from `assistantMessage.content`. */
 	toolCall: AgentToolCall;
-	/** Validated tool arguments for the target tool schema. */
+	/** Validated tool arguments for the target tool schema, without the reserved `blocking` property. */
 	args: unknown;
+	/** Normalized tri-state background control. */
+	blocking: ToolCallBlocking;
+	/** Job id for a model-issued tool call; absent for nested calls. */
+	jobId?: string;
 	/** The executed tool result before any `afterToolCall` overrides are applied. */
 	result: AgentToolResult<any>;
 	/** Whether the executed tool result is currently treated as an error. */
@@ -312,9 +417,23 @@ export interface AgentLoopConfig extends SimpleStreamOptions {
 	 *   emit `tool_execution_end` in tool completion order after each tool is finalized,
 	 *   then emit tool-result message artifacts later in assistant source order
 	 *
-	 * Default: "parallel"
+	 * Default: "sequential". A batch runs in parallel only when the global mode is "parallel"
+	 * or every call targets a tool with explicit `executionMode: "parallel"`; any explicit
+	 * sequential tool makes the batch sequential.
 	 */
 	toolExecution?: ToolExecutionMode;
+
+	/** Job registry shared with the owning Agent. Background support requires a manager. */
+	jobManager?: ToolJobManager;
+
+	/** Delay before an unspecified-blocking call with a job manager auto-detaches. 0 disables auto-detach. */
+	autoBackgroundAfterMs?: number;
+
+	/** File store for background job logs, supplied by apps that can use the filesystem. */
+	jobFileStore?: ToolJobFileStore;
+
+	/** Current agent context provider for hooks that finalize after the issuing run ended. */
+	getContext?: () => AgentContext;
 
 	/**
 	 * Called before a tool is executed, after arguments have been validated.
@@ -326,7 +445,8 @@ export interface AgentLoopConfig extends SimpleStreamOptions {
 	beforeToolCall?: (context: BeforeToolCallContext, signal?: AbortSignal) => Promise<BeforeToolCallResult | undefined>;
 
 	/**
-	 * Called after a tool finishes executing, before `tool_execution_end` and tool-result message events are emitted.
+	 * Called after a tool actually finishes executing, before final result storage or model result events.
+	 * For a detached job it may run long after the call returned a background handle, outside the issuing run.
 	 *
 	 * Return an `AfterToolCallResult` to override parts of the executed tool result:
 	 * - `content` replaces the full content array
@@ -450,6 +570,8 @@ export interface AgentToolResult<T = JsonValue | undefined> {
 	 * Early termination only happens when every finalized tool result in the batch sets this to true.
 	 */
 	terminate?: boolean;
+	/** Nested-call record retained for a background job's final result. */
+	nestedCalls?: ToolResultMessage["nestedCalls"];
 }
 
 /** Final outcome of a tool call after hooks ran. */

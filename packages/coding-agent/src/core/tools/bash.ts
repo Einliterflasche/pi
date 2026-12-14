@@ -14,7 +14,7 @@ import {
 	trackDetachedChildPid,
 	untrackDetachedChildPid,
 } from "../../utils/shell.ts";
-import type { ExtensionContext, ToolDefinition } from "../extensions/types.ts";
+import type { ExtensionContext, ExtensionToolContext, ToolDefinition } from "../extensions/types.ts";
 import { OutputAccumulator, type OutputSnapshot } from "./output-accumulator.ts";
 import { BASH_UPDATE_THROTTLE_MS, createShellRenderers } from "./renderers/bash.ts";
 import { type TypeBoxAgentTool, wrapToolDefinition } from "./tool-definition-wrapper.ts";
@@ -26,9 +26,10 @@ const STRUCTURED_OUTPUT_MAX_BYTES = 1024 * 1024;
 const MAX_TIMEOUT_SECONDS = MAX_TIMEOUT_MS / 1000;
 
 function resolveTimeoutMs(timeout: number | undefined): number | undefined {
-	if (timeout === undefined) return undefined;
-	if (!Number.isFinite(timeout) || timeout <= 0) {
-		throw new Error("Invalid timeout: must be a finite number of seconds");
+	// Strict-schema models often fill optional nullable numbers with 0; treat it as "no timeout".
+	if (timeout === undefined || timeout === 0) return undefined;
+	if (!Number.isFinite(timeout) || timeout < 0) {
+		throw new Error("Invalid timeout: must be a finite number of seconds, or 0 for no timeout");
 	}
 
 	const timeoutMs = timeout * 1000;
@@ -40,7 +41,12 @@ function resolveTimeoutMs(timeout: number | undefined): number | undefined {
 
 const bashSchema = Type.Object({
 	command: Type.String({ description: "Shell command to execute" }),
-	timeout: Type.Optional(Type.Number({ description: "Timeout in seconds (optional, no default timeout)" })),
+	timeout: Type.Optional(
+		Type.Number({
+			description: "Timeout in seconds (optional; omit, null, or 0 for no timeout)",
+			minimum: 0,
+		}),
+	),
 });
 
 export const bashToolSystemPromptContribution = {
@@ -91,7 +97,7 @@ export interface BashOperations {
 		command: string,
 		cwd: string,
 		options: {
-			onData: (data: Buffer) => void;
+			onData: (data: Buffer, stream?: "stdout" | "stderr") => void;
 			signal?: AbortSignal;
 			timeout?: number;
 			env?: NodeJS.ProcessEnv;
@@ -175,9 +181,9 @@ export function createLocalShellOperations(shellName: string, resolveShellConfig
 						timeoutMs - (performance.now() - startedAt),
 					);
 				}
-				// Stream stdout and stderr.
-				child.stdout?.on("data", onData);
-				child.stderr?.on("data", onData);
+				// Stream stdout and stderr separately.
+				child.stdout?.on("data", (data: Buffer) => onData(data, "stdout"));
+				child.stderr?.on("data", (data: Buffer) => onData(data, "stderr"));
 				// Handle abort signal by killing the entire process tree.
 				if (signal) {
 					if (signal.aborted) onAbort();
@@ -312,7 +318,7 @@ export function createShellToolDefinition(
 			{ command, timeout }: { command: string; timeout?: number },
 			signal?: AbortSignal,
 			onUpdate?,
-			ctx?: ExtensionContext,
+			ctx?: ExtensionToolContext,
 		) {
 			const resolvedCommand = commandPrefix ? `${commandPrefix}\n${command}` : command;
 			const spawnContext = resolveSpawnContext(
@@ -368,9 +374,13 @@ export function createShellToolDefinition(
 				onUpdate({ content: [], details: undefined });
 			}
 
-			const handleData = (data: Buffer) => {
+			// Ensure job log files exist before the command starts so early output is captured.
+			if (ctx?.job) await ctx.job.ensureFiles();
+
+			const handleData = (data: Buffer, stream: "stdout" | "stderr" = "stdout") => {
 				if (!acceptingOutput) return;
 				output.append(data);
+				ctx?.job?.writeOutput(stream, data);
 				scheduleOutputUpdate();
 			};
 

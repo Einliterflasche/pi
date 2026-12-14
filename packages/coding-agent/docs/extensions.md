@@ -358,15 +358,17 @@ The model request runs these hooks in order:
 5. `after_provider_response` (status and headers of each HTTP response, including errors and retried attempts; successful responses fire before their stream is consumed)
 6. `provider_stream_event` (raw parsed stream events) and `message_start` / `message_update` / `message_end` for the assistant message
 
-A tool call that executes runs these hooks in order:
+A tool call that executes runs the model-facing lifecycle in this order:
 
 1. `tool_execution_start`
 2. `tool_call` (can block or mutate input)
-3. `tool_execution_update` while the tool executes
-4. `tool_result` (can modify the result)
-5. `tool_execution_end`
+3. `tool_execution_update` while the call is attached
+4. `tool_execution_end` after the model-facing result is ready (the real result or a background job handle)
+5. the model-visible tool result message
 
-Calls that do not execute end early. An unknown tool or invalid arguments skip `tool_call`; a blocked or aborted call skips execution and `tool_result`. Each of these still gets `tool_execution_end` with an error result, so use `tool_execution_end` to observe every finalized call.
+`tool_result` runs when the actual tool execution settles, not when the model-facing call returns a handle. For an ordinary blocking call it runs between `tool_execution_update` and `tool_execution_end`. For a background job it can run long after `tool_execution_end` and the issuing turn ended, possibly outside any active run; its result is stored for `await_job`. It runs once per execution, including cancellation with `abort_job`, and does not run for a synthetic background handle. Calls that do not execute end early: an unknown tool or invalid arguments skip `tool_call`; a blocked or aborted call skips execution and `tool_result`. Each still gets `tool_execution_end` with an error result.
+
+Every tool call accepts an optional reserved `blocking` parameter: omitted or `null` waits but auto-detaches after the configured delay; `true` waits indefinitely; `false` returns a job handle immediately. Background jobs are separate from the blocking-call sequential lane and emit `job_started`, `job_update`, and `job_finished` events outside `Agent.send/Agent.subscribe` loop events. See [Background jobs](#background-jobs).
 
 `turn_end` can append entries and request a continuation. Threshold compaction runs before a naturally required next turn. Message events also fire for other messages, such as user, tool-result, and custom messages. Provider hooks run only when the transport exposes the corresponding stage.
 
@@ -789,10 +791,10 @@ pi.on("message_end", async (event, ctx) => {
 
 Fired for tool execution lifecycle updates.
 
-In parallel tool mode:
+In parallel tool mode (explicitly opted in; sequential is the default):
 - `tool_execution_start` is emitted in assistant source order during the preflight phase
 - `tool_execution_update` events may interleave across tools
-- `tool_execution_end` is emitted in tool completion order after each tool is finalized
+- `tool_execution_end` is emitted in tool completion order when each call is finalized for the model (including a background handle)
 - final `toolResult` message events are still emitted later in assistant source order
 
 ```typescript
@@ -811,6 +813,12 @@ pi.on("tool_execution_end", async (event, ctx) => {
 ```
 
 All three events, `tool_call`, and `tool_result` carry `parentToolCallId` when another tool made the call; see [Calling Other Tools](#calling-other-tools).
+
+#### Background jobs
+
+When `await_job` and `abort_job` are active (the default), every tool declaration has an optional `blocking` boolean. The model omits it to wait, with auto-detach after `autoBackgroundAfterMs` (default 10 seconds; setting `0` disables); `true` waits indefinitely; `false` returns a handle immediately. The handle reports a short job id such as `j4f2-1`, stdout/stderr/input paths under `/tmp/pi-job-<id>/`, and that `await_job`/`abort_job` are available. The original call gets exactly one tool result; the real result is retained and returned by `await_job` (bounded by the model's chosen timeout). `await_job` itself follows the same blocking rules, so pass `blocking: true` when intentionally waiting through a long job. `list_jobs` lists all retained jobs in the session, including running, cancelling, completed, and cancelled ones, with their ids, tool names, statuses, and log paths.
+
+Jobs are in-memory. They are cancelled on session dispose, reload, replacement, fork/new, or agent reset, and job ids do not survive restart/resume. Logs remain on disk. Extensions can subscribe to `job_started`, `job_update`, and `job_finished`; these events may fire outside a turn. `tool_result` for a background job fires when the real execution settles and receives `blocking` and `jobId`. `job_finished` is emitted only after `tool_result` settles, so awaiting the job returns the final hook-modified result and records nested-call usage once.
 
 #### context
 
@@ -976,7 +984,7 @@ Fired after `tool_execution_start`, before the tool executes. **Can block.** Use
 
 Before `tool_call` runs, Pi waits for previously emitted Agent events to finish draining through `AgentSession`. This means `ctx.sessionManager` is up to date through the current assistant tool-calling message.
 
-In the default parallel tool execution mode, sibling tool calls from the same assistant message are preflighted sequentially, then executed concurrently. `tool_call` is not guaranteed to see sibling tool results from that same assistant message in `ctx.sessionManager`.
+In the default sequential mode, sibling calls run one at a time. In opt-in parallel mode they are preflighted sequentially, then executed concurrently, and `tool_call` is not guaranteed to see sibling tool results from that same assistant message in `ctx.sessionManager`. `event.blocking` carries the normalized `true | false | null` control for model calls; `event.input` never contains the reserved parameter.
 
 `event.input` is mutable. Mutate it in place to patch tool arguments before execution.
 
@@ -1039,9 +1047,7 @@ pi.on("tool_call", (event) => {
 
 #### tool_result
 
-Fired after tool execution finishes and before `tool_execution_end` plus the final tool result message events are emitted. **Can modify result.**
-
-In parallel tool mode, `tool_result` and `tool_execution_end` may interleave in tool completion order, while final `toolResult` message events are still emitted later in assistant source order.
+Fired after the actual tool execution settles. **Can modify result.** For blocking calls this is before the final tool result message. For a detached background job it may fire after `turn_end`/`agent_end` or while another run is active; `event.jobId` and `event.blocking` identify the job, `ctx.signal` is bound to that job, and result changes are stored for `await_job`. No `tool_result` runs for a synthetic background handle. Extensions must treat background `tool_result` and job event handlers as concurrent with other activity.
 
 `tool_result` handlers chain like middleware:
 - Handlers run in extension load order
@@ -1229,7 +1235,7 @@ For non-chat models, `findOfType()`, `getModelsOfType()`, `getAvailableOfType()`
 
 ### ctx.signal
 
-The current agent abort signal, or `undefined` when no agent turn is active.
+The current agent abort signal, or `undefined` when no agent turn is active. In `tool_call` and `tool_result` handlers, `ctx.signal` is bound to that tool execution; for a detached job it remains the job's abort signal even when the session is idle.
 
 Use this for abort-aware nested work started by extension handlers, for example:
 - `fetch(..., { signal: ctx.signal })`
@@ -2218,7 +2224,7 @@ Use `promptGuidelines` to add tool-specific bullets to the `<rules>` section of 
 
 **Important:** `promptGuidelines` bullets are appended flat to the `<rules>` section with no tool name prefix or grouping. Each guideline must name the tool it refers to — avoid "Use this tool when..." because the LLM cannot tell which tool "this" means. Write "Use my_tool when..." instead.
 
-If your custom tool mutates files, use `withFileMutationQueue()` so it participates in the same per-file queue as built-in `edit` and `write`. This matters because tool calls run in parallel by default. Without the queue, two tools can read the same old file contents, compute different updates, and then whichever write lands last overwrites the other.
+If your custom tool mutates files while another call might run concurrently (explicit parallel batches or background jobs), use `withFileMutationQueue()` so it participates in the same per-file queue as built-in `edit` and `write`. Without the queue, two tools can read the same old file contents, compute different updates, and then whichever write lands last overwrites the other.
 
 Example failure case: your custom tool edits `foo.ts` while built-in `edit` also changes `foo.ts` in the same assistant turn. If your tool does not participate in the queue, both can read the original `foo.ts`, apply separate changes, and one of those changes is lost.
 
@@ -2331,7 +2337,7 @@ async execute(toolCallId, params) {
 
 **Structured output:** Declare `outputSchema` and return a matching `structuredContent` when the result is data. The model still receives `content`; programmatic callers such as codemode scripts receive `structuredContent` instead of the text. Tools without `outputSchema` are passed to scripts as their text content. To report a failure that still carries data, return the result with `isError: true` instead of throwing: the model sees an error, and scripts still receive `structuredContent`.
 
-**Execution mode:** Tool calls from one assistant message run in parallel by default. Set `executionMode: "sequential"` when a tool must not run concurrently with other calls, for example because it shares mutable in-memory state.
+**Execution mode:** Tool calls run sequentially by default. Set `executionMode: "parallel"` only when the tool is safe to run concurrently with other explicit-parallel tools. Background jobs bypass that lane, so any tool can be moved to the background by `blocking: false` or auto-detach; tools that share state must tolerate the model doing so or use `blocking: true` when awaiting them. Custom tools receive a job context through `ctx.job` (`ctx.job.ensureFiles()`, `ctx.job.writeOutput()`) and can inspect or control jobs through `ctx.jobs`.
 
 **Other definition fields:**
 

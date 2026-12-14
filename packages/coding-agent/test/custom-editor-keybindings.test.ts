@@ -33,6 +33,63 @@ describe("CustomEditor prompt history keybindings", () => {
 	});
 });
 
+describe("CustomEditor footer navigation", () => {
+	it("moves through wrapped rows before leaving the editor and preserves the cursor", () => {
+		const keybindings = new KeybindingsManager({ "tui.editor.cursorDown": "ctrl+n" });
+		setKeybindings(keybindings);
+		const editor = new CustomEditor(new TuiMainScreen(new VirtualTerminal()), defaultEditorTheme, keybindings);
+		const focusJobs = vi.fn(() => true);
+		editor.onFocusFooter = focusJobs;
+		editor.setText("abcdefgh");
+		editor.render(6); // Five text columns plus the cursor.
+		editor.handleInput("\x01"); // Ctrl+A
+
+		editor.handleInput("\x0e"); // Ctrl+N
+		expect(focusJobs).not.toHaveBeenCalled();
+		expect(editor.getCursor()).toEqual({ line: 0, col: 5 });
+		editor.handleInput("\x0e");
+		expect(focusJobs).toHaveBeenCalledOnce();
+		expect(editor.getCursor()).toEqual({ line: 0, col: 5 });
+
+		focusJobs.mockReturnValue(false);
+		editor.handleInput("\x0e");
+		expect(editor.getCursor()).toEqual({ line: 0, col: 8 });
+	});
+
+	it("returns from history to the empty draft before focusing jobs", () => {
+		const keybindings = new KeybindingsManager();
+		setKeybindings(keybindings);
+		const editor = new CustomEditor(new TuiMainScreen(new VirtualTerminal()), defaultEditorTheme, keybindings);
+		const focusJobs = vi.fn(() => true);
+		editor.onFocusFooter = focusJobs;
+		editor.addToHistory("previous prompt");
+		editor.handleInput("\x1b[A");
+		expect(editor.getText()).toBe("previous prompt");
+		editor.handleInput("\x1b[B");
+		expect(editor.getText()).toBe("");
+		expect(focusJobs).not.toHaveBeenCalled();
+		editor.handleInput("\x1b[B");
+		expect(focusJobs).toHaveBeenCalledOnce();
+	});
+
+	it("keeps Down in an open autocomplete menu", async () => {
+		const keybindings = new KeybindingsManager();
+		setKeybindings(keybindings);
+		const editor = new CustomEditor(new TuiMainScreen(new VirtualTerminal()), defaultEditorTheme, keybindings);
+		const focusJobs = vi.fn(() => true);
+		editor.onFocusFooter = focusJobs;
+		editor.setAutocompleteProvider({
+			getSuggestions: async () => ({ items: [{ value: "model", label: "model" }], prefix: "/" }),
+			applyCompletion: vi.fn(),
+		});
+		editor.handleInput("/");
+		await vi.waitFor(() => expect(editor.isShowingAutocomplete()).toBe(true));
+		editor.handleInput("\x1b[B");
+		expect(focusJobs).not.toHaveBeenCalled();
+		expect(editor.isShowingAutocomplete()).toBe(true);
+	});
+});
+
 describe("CustomEditor selection page keybindings", () => {
 	it("pages an open autocomplete menu before pasting an image with the same key (#7629)", async () => {
 		// Bind both explicitly: the paste default is Alt+V on Windows and WSL.

@@ -2,12 +2,22 @@
 
 ## [Unreleased]
 
+### Breaking Changes
+
+- `Agent.toolExecution` now defaults to `"sequential"`. Tool batches run in parallel only when the global mode is `"parallel"` or every call targets a tool with explicit `executionMode: "parallel"`; any explicit sequential tool makes the batch sequential.
+- Tool declarations include a reserved optional `blocking` parameter when both `await_job` and `abort_job` are in the tool set. Tools that declare a top-level `blocking` parameter are rejected.
+- `BeforeToolCallContext` and `AfterToolCallContext` now include `blocking` (`true | false | null`), and `AfterToolCallContext` includes `jobId` for model-issued calls. `afterToolCall` runs when the actual execution settles and can run after the issuing run ended for detached background jobs.
+
+### Added
+
+- Added background tool jobs: every model tool call runs as a job; omitted `blocking` auto-detaches after `Agent.autoBackgroundAfterMs` (default 10s), `blocking: true` waits, and `blocking: false` returns a handle immediately. Added `Agent.jobs` (`ToolJobManager`) with `subscribe()`, `get()`, `list()`, `waitForJob()`, `cancelJob()`, `reset()`, and `dispose()`, plus `jobFileStore` for app-provided log files and `ToolCallBlocking`/job event types. Background jobs do not hold the blocking-call sequential lane.
+- Exported `declareToolsForModel`, `parseToolControl`, `hasJobControlTools`, and `ToolJobManager` for apps that expose the reserved control parameter.
+
 ## [1.11.0] - 2026-12-21
 
 ### Added
 
 - `AgentLoopConfig.missingToolError` (also on `Agent` and `runToolCall()`'s options): the error text of a call naming a tool the loop does not have, instead of `Tool <name> not found`, so an app can say where such a tool is
-
 
 ## [1.10.0] - 2026-12-11
 

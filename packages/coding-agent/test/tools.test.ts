@@ -645,6 +645,17 @@ describe("Coding Agent Tools", () => {
 			await expect(bashTool.execute("test-call-10", { command, timeout: 0.05 })).rejects.toThrow(/timed out/i);
 		});
 
+		it("should treat zero timeout as no timeout and reject negative timeout", async () => {
+			const result = await bashTool.execute("test-call-timeout-zero", {
+				command: "echo zero-timeout-ok",
+				timeout: 0,
+			});
+			expect(getTextOutput(result)).toContain("zero-timeout-ok");
+			await expect(
+				bashTool.execute("test-call-timeout-negative", { command: "echo never", timeout: -1 }),
+			).rejects.toThrow(/Invalid timeout/);
+		});
+
 		it("should include full output path for truncated timeout and abort errors", async () => {
 			for (const testCase of [
 				{ error: "timeout:5", expected: "Command timed out after 5 seconds" },

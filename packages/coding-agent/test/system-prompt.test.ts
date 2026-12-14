@@ -128,6 +128,21 @@ describe("buildSystemPrompt", () => {
 			expect(prompt).toContain(expected);
 		});
 
+		test("places blocking guidance at the bottom and does not add a duplicate await_job guideline", () => {
+			const prompt = buildSystemPrompt({
+				selectedTools: ["read", "bash", "await_job", "abort_job"],
+				contextFiles: [],
+				skills: [],
+				cwd: process.cwd(),
+			});
+			const rules = prompt.match(/<rules>\n([\s\S]*?)\n<\/rules>/)?.[1] ?? "";
+			const bulletLines = rules.split("\n").filter((line) => line.startsWith("- "));
+			expect(bulletLines.at(-1)).toBe(
+				"- Every tool accepts an optional `blocking: boolean | null` parameter (default null). false = start as background job, null = start as blocking tool call and turn into background job if it takes longer than a short timeout. Only use blocking: true or await_job when you can't continue with the work while waiting for the result.",
+			);
+			expect(prompt).not.toContain("If you receive a background job handle");
+		});
+
 		test("instructs models to resolve pi docs and examples under absolute base paths", () => {
 			const prompt = buildSystemPrompt({
 				contextFiles: [],

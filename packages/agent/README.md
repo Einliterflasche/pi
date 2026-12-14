@@ -108,14 +108,20 @@ prompt("Read config.json")
 
 Tool execution mode is configurable:
 
-- `parallel` (default): preflight tool calls sequentially, execute allowed tools concurrently, emit `tool_execution_end` as soon as each tool is finalized, then emit toolResult messages and `turn_end.toolResults` in assistant source order
-- `sequential`: execute tool calls one by one, matching the historical behavior
+- `sequential` (default): execute tool calls one by one
+- `parallel`: preflight tool calls sequentially, execute allowed tools concurrently, emit `tool_execution_end` as soon as each tool is finalized, then emit toolResult messages and `turn_end.toolResults` in assistant source order
 
-In parallel mode, tool completion events follow tool completion order, but persisted toolResult messages still follow assistant source order.
+A batch runs in parallel only when the global mode is `parallel` or every call targets a tool with explicit `executionMode: "parallel"`. Any tool call with `executionMode: "sequential"` forces the batch to run sequentially. In parallel mode, tool completion events follow tool completion order, but persisted toolResult messages still follow assistant source order.
 
-The mode can be set globally via `toolExecution` in the agent config, or per-tool via `executionMode` on `AgentTool`. If any tool call in a batch targets a tool with `executionMode: "sequential"`, the entire batch executes sequentially regardless of the global setting.
+The `beforeToolCall` hook runs after `tool_execution_start` and validated argument parsing. It receives `blocking` (`true`, `false`, or `null`) and can block execution and attach `terminate: true` to the blocked result. The `afterToolCall` hook runs when the actual tool execution finishes; for a detached background job that can be after the issuing run ended and outside any active agent run. It receives `blocking` and `jobId` and its result is stored as the job result. It runs before the model-facing tool result message for ordinary calls; a background handle produces no `afterToolCall` call.
 
-The `beforeToolCall` hook runs after `tool_execution_start` and validated argument parsing. It can block execution and attach `terminate: true` to the blocked result. The `afterToolCall` hook runs after tool execution finishes and before `tool_execution_end` and final tool result message events are emitted.
+### Background jobs
+
+When the tool set includes both `await_job` and `abort_job`, model-facing tool declarations gain a reserved optional `blocking` boolean. Missing or explicit `null` means unspecified: wait, but auto-detach as a background job after `autoBackgroundAfterMs` (default 10 seconds; `0` disables). `true` waits indefinitely; `false` returns a job handle immediately. The parameter is stripped before validation, hooks, and execution.
+
+Every model tool call runs as a job under the hood. A detached call returns one synthetic tool result containing the short job id, tool name, and log paths; the actual tool result is retained and can be retrieved with `await_job`. Jobs are in-memory and are cancelled when the agent/session is reset, replaced, reloaded, or disposed; log files remain on disk. `executionMode` controls blocking batches only: background jobs do not hold the sequential lane.
+
+`Agent` owns the job registry exposed as `agent.jobs`. Subscribe with `agent.jobs.subscribe()` for `job_started`, `job_update`, and `job_finished` events; these can fire outside an active run and are separate from `Agent.subscribe()` loop events. Apps can supply `jobFileStore` to persist streams; the core package stays browser-safe. Use `autoBackgroundAfterMs` to configure the detach delay.
 
 Tools, blocked `beforeToolCall` results, and `afterToolCall` overrides can return `terminate: true` to hint that the automatic follow-up LLM call should be skipped. The loop only stops early when every finalized tool result in that batch sets `terminate: true`. Mixed batches continue normally.
 
@@ -240,8 +246,13 @@ const agent = new Agent({
   // Dynamic API key resolution (for expiring OAuth tokens)
   getApiKey: async (provider) => refreshToken(),
 
-  // Tool execution mode: "parallel" (default) or "sequential"
-  toolExecution: "parallel",
+  // Tool execution mode: "sequential" (default) or "parallel"
+  toolExecution: "sequential",
+
+  // Delay before an unspecified-blocking call auto-detaches. Default 10_000; 0 disables.
+  autoBackgroundAfterMs: 10_000,
+  // Optional app-provided temp-file store for job logs (browser-safe core has none).
+  jobFileStore: undefined,
 
   // Preflight each tool call after args are validated. Can block execution.
   beforeToolCall: async ({ toolCall, args, context }) => {
@@ -346,7 +357,7 @@ await agent.continue();
 agent.state.model = getModel("openai", "gpt-4o");
 agent.state.thinkingLevel = "medium";
 agent.state.tools = [myTool];
-agent.toolExecution = "sequential";
+agent.toolExecution = "parallel";
 agent.beforeToolCall = async ({ toolCall }) => undefined;
 agent.afterToolCall = async ({ toolCall, result }) => undefined;
 agent.prepareRequest = async ({ context }) => ({
@@ -473,10 +484,10 @@ const readFileTool: AgentTool<typeof readFileParameters> = {
   label: "Read File",  // For UI display
   description: "Read a file's contents",
   parameters: readFileParameters,
-  // Override execution mode for this tool (optional).
-  // "sequential" forces the entire batch to run one at a time.
-  // "parallel" allows concurrent execution with other tool calls.
-  // If omitted, the global toolExecution config applies.
+  // Opt into concurrent blocking execution (optional).
+  // Omitted tools are sequential unless the global mode is "parallel".
+  // "sequential" forces the whole batch to run one at a time.
+  // "parallel" lets a batch of explicit parallel tools run concurrently.
   executionMode: "sequential",
   execute: async (toolCallId, params, signal, onUpdate) => {
     const content = await fs.readFile(params.path, "utf-8");
@@ -550,7 +561,7 @@ const context: AgentContext = {
 const config: AgentLoopConfig = {
   model: getModel("openai", "gpt-4o"),
   convertToLlm: (msgs) => msgs.filter(m => ["user", "assistant", "toolResult"].includes(m.role)),
-  toolExecution: "parallel",  // overridden by per-tool executionMode if set
+  toolExecution: "sequential",  // explicit parallel tools can still opt into a parallel batch
   beforeToolCall: async ({ toolCall, args, context }) => undefined,
   afterToolCall: async ({ toolCall, result, isError, context }) => undefined,
 };

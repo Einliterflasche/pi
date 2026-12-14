@@ -157,6 +157,16 @@ On native Windows, `app.suspend` has no default because Windows terminals do not
 | `app.thinking.save` | `ctrl+s` | Save current thinking level to settings |
 | `app.thinking.toggle` | `ctrl+t` | Collapse or expand thinking blocks |
 
+### Background jobs
+
+Press Down on the last editor line to focus the job count, then Enter to open the list. Up or Escape returns to the editor.
+
+Run `/jobs` to open the current chat's job list. Press Enter on a job to see its stdout and stderr with their file paths. Escape goes back one level.
+
+| Keybinding id | Default | Description |
+|--------|---------|-------------|
+| `app.jobs.abort` | `delete` | Abort the selected job from the list or log view |
+
 ### Display and Message Queue
 
 | Keybinding id | Default | Description |

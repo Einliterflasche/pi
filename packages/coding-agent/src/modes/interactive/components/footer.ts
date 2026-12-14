@@ -1,5 +1,5 @@
 import { isAbsolute, relative, resolve, sep } from "node:path";
-import { type Component, truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
+import { type Component, type Focusable, getKeybindings, truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
 import type { AgentSession } from "../../../core/agent-session.ts";
 import { getBillingLabel } from "../../../core/billing.ts";
 import { areExperimentalFeaturesEnabled } from "../../../core/experimental.ts";
@@ -60,7 +60,12 @@ interface SessionStats {
  * Footer component that shows pwd, token stats, and context usage.
  * Computes token/context stats from session, gets git branch and extension statuses from provider.
  */
-export class FooterComponent implements Component {
+export class FooterComponent implements Component, Focusable {
+	focused = false;
+	jobCount = 0;
+	onOpenJobs?: () => void;
+	onReturnToEditor?: (data?: string) => void;
+
 	private autoCompactEnabled = true;
 	private session: AgentSession;
 	private footerData: ReadonlyFooterDataProvider;
@@ -69,6 +74,25 @@ export class FooterComponent implements Component {
 	constructor(session: AgentSession, footerData: ReadonlyFooterDataProvider) {
 		this.session = session;
 		this.footerData = footerData;
+	}
+
+	get hasWidgets(): boolean {
+		return this.jobCount > 0;
+	}
+
+	handleInput(data: string): void {
+		if (!this.hasWidgets) {
+			this.onReturnToEditor?.(data);
+			return;
+		}
+		const kb = getKeybindings();
+		if (kb.matches(data, "tui.select.confirm")) {
+			this.onOpenJobs?.();
+		} else if (kb.matches(data, "tui.select.up") || kb.matches(data, "tui.select.cancel")) {
+			this.onReturnToEditor?.();
+		} else if (!kb.matches(data, "tui.select.down")) {
+			this.onReturnToEditor?.(data);
+		}
 	}
 
 	setSession(session: AgentSession): void {
@@ -279,7 +303,7 @@ export class FooterComponent implements Component {
 		const remainder = statsLine.slice(statsLeft.length); // padding + rightSide
 		const dimRemainder = theme.fg("dim", remainder);
 
-		const pwdLine = truncateToWidth(theme.fg("dim", pwd), width, theme.fg("dim", "..."));
+		const pwdLine = this.renderLocation(pwd, width);
 		const lines = [pwdLine, dimStatsLeft + dimRemainder];
 
 		// Add extension statuses on a single line, sorted by key alphabetically
@@ -294,5 +318,18 @@ export class FooterComponent implements Component {
 		}
 
 		return lines;
+	}
+
+	private renderLocation(pwd: string, width: number): string {
+		const location = theme.fg("dim", pwd);
+		const ellipsis = theme.fg("dim", "...");
+		if (!this.hasWidgets) return truncateToWidth(location, width, ellipsis);
+
+		const label = `${this.jobCount} background job${this.jobCount === 1 ? "" : "s"}`;
+		const jobs = theme.fg("accent", this.focused ? theme.inverse(label) : label);
+		const separator = this.focused ? " › " : " • ";
+		const remaining = width - visibleWidth(jobs) - separator.length;
+		if (remaining < 4) return truncateToWidth(jobs, width, "");
+		return truncateToWidth(location, remaining, ellipsis) + theme.fg("dim", separator) + jobs;
 	}
 }
