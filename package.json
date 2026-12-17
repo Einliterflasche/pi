@@ -10,6 +10,7 @@
 		"packages/coding-agent/examples/extensions/gondolin"
 	],
 	"scripts": {
+		"dev": "node --watch --import ./packages/coding-agent/src/experimental/source-resolver.ts packages/coding-agent/src/cli.ts --no-session --offline",
 		"clean": "npm run clean --workspaces --if-present",
 		"build": "node scripts/git-hooks.mjs && cd packages/telemetry && npm run build && cd ../schema && npm run build && cd ../chord && npm run build && cd ../tui && npm run build && cd ../codemode && npm run build && cd ../mcp && npm run build && cd ../ai && npm run build && cd ../durable && npm run build && cd ../env && npm run build && cd ../agent && npm run build && cd ../coding-agent && npm run build",
 		"build:offline": "cd packages/telemetry && npm run build && cd ../schema && npm run build && cd ../chord && npm run build && cd ../tui && npm run build && cd ../codemode && npm run build && cd ../mcp && npm run build && cd ../ai && npm run build:offline && cd ../durable && npm run build && cd ../env && npm run build && cd ../agent && npm run build && cd ../coding-agent && npm run build",
@@ -35,6 +36,8 @@
 		"eval": "npm run eval --workspace=@earendil-works/pi-evals --",
 		"check:model-catalog": "node scripts/publish-model-catalog.mjs --input .artifacts/model-catalog --dry-run",
 		"check:model-catalog-compat": "node scripts/check-model-catalog-compat.mjs",
+		"preview": "node packages/coding-agent/test/preview/launch.ts",
+		"screenshot": "node packages/coding-agent/test/preview/screenshot.ts",
 		"profile:tui": "node scripts/profile-coding-agent-node.mjs --mode tui",
 		"profile:rpc": "node scripts/profile-coding-agent-node.mjs --mode rpc",
 		"test": "node scripts/test-all.mjs",
@@ -63,8 +66,10 @@
 		"@biomejs/biome": "2.3.5",
 		"@biomejs/wasm-nodejs": "2.3.5",
 		"@types/node": "22.19.19",
+		"@xterm/headless": "5.5.0",
 		"esbuild": "0.28.2",
 		"pnpm": "11.15.1",
+		"sharp": "0.35.5",
 		"typescript": "7.1.1-rc",
 		"yaml": "2.9.0"
 	},
