@@ -61,6 +61,7 @@ import type {
 } from "@earendil-works/pi-tui";
 import type { Static, TSchema } from "typebox";
 import type { Theme } from "../../modes/interactive/theme/theme.ts";
+import type { AgentsApi } from "../agents/types.ts";
 import type { BashResult } from "../bash-executor.ts";
 import type { CacheWarmingDecisionEvent, CacheWarmingDecisionEventResult } from "../cache-warmer.ts";
 import type { CompactionPreparation, CompactionResult } from "../compaction/index.ts";
@@ -69,7 +70,7 @@ import type { ExecOptions, ExecResult } from "../exec.ts";
 import type { ReadonlyFooterDataProvider } from "../footer-data-provider.ts";
 import type { KeybindingsManager } from "../keybindings.ts";
 import type { McpServerConfig, McpServerRegistry, RegisteredMcpServer } from "../mcp-servers.ts";
-import type { CustomMessage } from "../messages.ts";
+import type { AgentPeerMessage, CustomMessage } from "../messages.ts";
 import type { ModelRegistry } from "../model-registry.ts";
 import type { ScopedModel } from "../model-resolver.ts";
 import type { ProviderModelConfig } from "../provider-composer.ts";
@@ -400,6 +401,8 @@ export interface ExtensionContext {
 	compact(options?: CompactOptions): void;
 	/** Get the current effective system prompt. */
 	getSystemPrompt(): string;
+	/** Live agent operations bound to this session's agent. */
+	readonly agents: AgentsApi;
 }
 
 /** Options for {@link ExtensionToolContext.executeTool}. */
@@ -711,6 +714,11 @@ export interface ToolDefinition<TParams extends TSchema = TSchema, TDetails = un
 	 * If omitted, the default execution mode applies.
 	 */
 	executionMode?: ToolExecutionMode;
+	/**
+	 * Whether background job control applies to this tool. Default true. With false, the tool always
+	 * blocks in the current turn and its model declaration omits the reserved `blocking` parameter.
+	 */
+	allowBackground?: boolean;
 
 	/** Execute the tool. */
 	execute(
@@ -1022,8 +1030,18 @@ export interface BeforeAgentStartCustomEvent extends BeforeAgentStartEventBase {
 	message: CustomMessage;
 }
 
-/** Fired before a run starts from a user message or an idle custom message with `triggerTurn`. */
-export type BeforeAgentStartEvent = BeforeAgentStartUserEvent | BeforeAgentStartCustomEvent;
+/** A run started by an inter-agent message. */
+export interface BeforeAgentStartAgentEvent extends BeforeAgentStartEventBase {
+	messageType: "agent";
+	/** The agent message that starts the run. */
+	message: AgentPeerMessage;
+}
+
+/** Fired before a run starts from a user, custom, or agent message. */
+export type BeforeAgentStartEvent =
+	| BeforeAgentStartUserEvent
+	| BeforeAgentStartCustomEvent
+	| BeforeAgentStartAgentEvent;
 
 /** Fired when an agent loop starts */
 export interface AgentStartEvent {
@@ -1834,6 +1852,12 @@ export interface ExtensionAPI {
 	// Actions
 	// =========================================================================
 
+	/** Live agent operations bound to this extension's session. */
+	readonly agents: AgentsApi;
+
+	/** Send a wake notification to this extension's agent (wakes its pending wait_for_input). */
+	notify(kind: string, data?: unknown): void;
+
 	/** Send a custom message to the session. */
 	sendMessage<T = unknown>(
 		message: Pick<CustomMessage<T>, "customType" | "content" | "display" | "details">,
@@ -2297,6 +2321,8 @@ export interface ExtensionActions {
 	setModel: SetModelHandler;
 	getThinkingLevel: GetThinkingLevelHandler;
 	setThinkingLevel: SetThinkingLevelHandler;
+	notify: (kind: string, data?: unknown) => void;
+	getAgents: () => AgentsApi;
 }
 
 /**
@@ -2329,6 +2355,8 @@ export interface ExtensionContextActions {
 	getJobs?: () => Pick<ToolJobManager, "get" | "list" | "waitForJob" | "cancelJob">;
 	/** Backs `ExtensionToolContext.job` for the actively executing tool call. */
 	getJobContext?: (toolCallId: string) => AgentToolJobContext | undefined;
+	/** Backs `ctx.agents`. */
+	getAgents?: () => AgentsApi;
 }
 
 /**

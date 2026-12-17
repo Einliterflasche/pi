@@ -618,13 +618,13 @@ pi.on("session_shutdown", async (event, ctx) => {
 
 Fired before a run starts, after input handling and expansion. Can inject a message and/or modify the system prompt.
 
-`event.messageType` says what started the run: `"user"` for a prompt or `pi.sendUserMessage()`, with `prompt` and `images`; `"custom"` for `pi.sendMessage(..., { triggerTurn: true })` while idle, with the starting `message` and no `prompt`.
+`event.messageType` says what started the run: `"user"` for a prompt or `pi.sendUserMessage()`, with `prompt` and `images`; `"custom"` for `pi.sendMessage(..., { triggerTurn: true })` while idle, with the starting `message` and no `prompt`; `"agent"` for an inter-agent message, with the starting `AgentPeerMessage` in `message`.
 
 ```typescript
 pi.on("before_agent_start", async (event, ctx) => {
-  // event.messageType - "user" | "custom"
+  // event.messageType - "user" | "custom" | "agent"
   // event.prompt, event.images - user's prompt text and images (messageType "user")
-  // event.message - the custom message that starts the run (messageType "custom")
+  // event.message - the custom or agent message that starts the run (messageType "custom" | "agent")
   // event.systemPrompt - current chained system prompt for this handler
   //   (includes changes from earlier before_agent_start handlers)
   // event.systemPromptOptions - structured options used to build the system prompt
@@ -1720,6 +1720,23 @@ pi.appendUsage({
 ```
 
 See [UsageEntry](session-format.md#usageentry) for the stored format.
+
+### pi.notify(kind, data?)
+
+Wake this extension's agent from `wait_for_input` with a notification. The wake is queued when no wait is active and consumed by the next `wait_for_input` call; its `kind` and optional `data` are returned as the tool result details and emitted as an `agent_wake` tree event. The built-in MCP extension bridges server notifications this way with kind `mcp` and `{ server, method, params }`.
+
+```typescript
+pi.notify("build-finished", { exitCode: 0 });
+```
+
+### pi.agents and ctx.agents
+
+`ctx.agents` (and `pi.agents`) is the agent API bound to the extension's session: `list()`, `view(name)`, `spawn(options)`, `send(name, content, options)`, `await(name, options)`, `stop(name, options)`, `notify(kind, data)`, `subscribe(listener)`, and `waitForIdle()`. See the [SDK agents section](sdk.md#agents). Spawned children load their own extension instances; extension state is not shared with the parent agent.
+
+```typescript
+ctx.agents.spawn({ name: "helper", message: "Check the logs" });
+ctx.agents.notify("ui-ready", { count: ctx.agents.list().length });
+```
 
 ### pi.setSessionName(name)
 

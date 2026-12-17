@@ -92,6 +92,12 @@ export const DEFAULT_TOOL_NAMES: readonly string[] = [
 	"await_job",
 	"abort_job",
 	"list_jobs",
+	"spawn_agent",
+	"send_message",
+	"await_agent",
+	"list_agents",
+	"stop_agent",
+	"wait_for_input",
 ];
 
 /** Whether a tool selection entry is a `+name` or `-name` modifier. */
@@ -371,6 +377,12 @@ export class SettingsManager {
 		const initialSettings = SettingsManager.migrateSettings(structuredClone(settings) as Record<string, unknown>);
 		storage.withLock("global", () => JSON.stringify(initialSettings, null, 2));
 		return SettingsManager.fromStorage(storage, options);
+	}
+
+	/** Create an isolated in-memory copy of a manager's effective settings with child-only overrides. */
+	static cloneWithOverrides(base: SettingsManager, overrides?: Partial<Settings>): SettingsManager {
+		const merged = deepMergeSettings(structuredClone(base.getSettings()), (overrides ?? {}) as Settings);
+		return SettingsManager.inMemory(merged, { projectTrusted: base.isProjectTrusted() });
 	}
 
 	private static loadFromStorage(storage: SettingsStorage, scope: SettingsScope, projectTrusted = true): Settings {

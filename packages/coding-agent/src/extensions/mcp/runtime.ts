@@ -179,6 +179,7 @@ export class McpServerConnection implements McpToolCaller, McpResourceServer {
 	private readonly onTools: (connection: McpServerConnection) => void;
 	private readonly onChange: ((connection: McpServerConnection) => void) | undefined;
 	private readonly log: McpServerLog | undefined;
+	private readonly onNotification: ((method: string, params: unknown) => void) | undefined;
 
 	constructor(options: {
 		entry: McpServerEntry;
@@ -192,6 +193,8 @@ export class McpServerConnection implements McpToolCaller, McpResourceServer {
 		onChange?: (connection: McpServerConnection) => void;
 		/** Receives the server's log messages (`notifications/message`). */
 		log?: McpServerLog;
+		/** Receives unsolicited server notifications for bridging to agent wakes. */
+		onNotification?: (method: string, params: unknown) => void;
 	}) {
 		this.entry = options.entry;
 		this.cwd = options.cwd;
@@ -199,6 +202,7 @@ export class McpServerConnection implements McpToolCaller, McpResourceServer {
 		this.onTools = options.onTools;
 		this.onChange = options.onChange;
 		this.log = options.log;
+		this.onNotification = options.onNotification;
 		const url = this.oauthUrl;
 		const provider = "url" in this.entry.config ? this.entry.config.auth?.provider : undefined;
 		this.authProvider = url
@@ -405,6 +409,18 @@ export class McpServerConnection implements McpToolCaller, McpResourceServer {
 			...(log ? { logLevel: "info" as const } : {}),
 		});
 		if (log) client.onNotification("notifications/message", (params) => log.write(this.entry.name, params));
+		client.onNotification("notifications/message", (params) =>
+			this.onNotification?.("notifications/message", params),
+		);
+		client.onNotification("notifications/resources/list_changed", (params) =>
+			this.onNotification?.("notifications/resources/list_changed", params),
+		);
+		client.onNotification("notifications/resources/updated", (params) =>
+			this.onNotification?.("notifications/resources/updated", params),
+		);
+		client.onNotification("notifications/prompts/list_changed", (params) =>
+			this.onNotification?.("notifications/prompts/list_changed", params),
+		);
 		// Closing the client fails its pending initialize or discovery requests and closes the transport.
 		// Memoized: a second `client.close()` returns before the first finished closing the transport.
 		let closing: Promise<void> | undefined;
@@ -417,7 +433,8 @@ export class McpServerConnection implements McpToolCaller, McpResourceServer {
 		try {
 			transport = this.createTransport(this.entry, this.cwd, this.authProvider);
 			await client.connect(transport);
-			client.onNotification("notifications/tools/list_changed", () => {
+			client.onNotification("notifications/tools/list_changed", (params) => {
+				this.onNotification?.("notifications/tools/list_changed", params);
 				void this.refreshTools(client);
 			});
 			const stdio = transport instanceof StdioTransport ? transport : undefined;

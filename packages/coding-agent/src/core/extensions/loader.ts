@@ -199,6 +199,8 @@ export function createExtensionRuntime(): ExtensionRuntime {
 		setModel: () => Promise.reject(new Error("Extension runtime not initialized")),
 		getThinkingLevel: notInitialized,
 		setThinkingLevel: notInitialized,
+		notify: notInitialized,
+		getAgents: notInitialized,
 		flagValues: new Map(),
 		pendingProviderRegistrations: [],
 		pendingNativeProviderRegistrations: [],
@@ -410,6 +412,16 @@ function createExtensionAPI(
 		sendUserMessage(content, options): void {
 			assertActive();
 			runtime.sendUserMessage(content, options);
+		},
+
+		get agents() {
+			assertActive();
+			return runtime.getAgents();
+		},
+
+		notify(kind: string, data?: unknown): void {
+			assertActive();
+			runtime.notify(kind, data);
 		},
 
 		appendEntry(customType: string, data?: unknown): void {

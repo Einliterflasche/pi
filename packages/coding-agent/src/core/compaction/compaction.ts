@@ -330,6 +330,7 @@ export function estimateTokens(message: AgentMessage): number {
 			return Math.ceil(chars / 4);
 		}
 		case "custom":
+		case "agent":
 		case "toolResult": {
 			chars = estimateTextAndImageContentChars(message.content);
 			return Math.ceil(chars / 4);
@@ -356,6 +357,7 @@ function isCutPointMessage(message: AgentMessage): boolean {
 		case "assistant":
 		case "bashExecution":
 		case "custom":
+		case "agent":
 		case "branchSummary":
 		case "compactionSummary":
 			return true;
@@ -370,6 +372,7 @@ function isTurnStartMessage(message: AgentMessage): boolean {
 		case "user":
 		case "bashExecution":
 		case "custom":
+		case "agent":
 		case "branchSummary":
 		case "compactionSummary":
 			return true;

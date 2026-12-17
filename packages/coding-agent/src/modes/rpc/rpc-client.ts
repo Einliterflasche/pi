@@ -8,10 +8,11 @@ import { type ChildProcess, spawn } from "node:child_process";
 import type { AgentMessage, ThinkingLevel } from "@earendil-works/pi-agent-core";
 import type { ImageContent } from "@earendil-works/pi-ai";
 import type { PromptDisposition, QueuedInputDisposition, SessionStats } from "../../core/agent-session.ts";
+import type { AgentInfo, AgentSendResult, AgentStopResult, AgentTranscript } from "../../core/agents/types.ts";
 import type { BashResult } from "../../core/bash-executor.ts";
 import type { CompactionResult } from "../../core/compaction/index.ts";
 import type { SessionEntry, SessionTreeNode } from "../../core/session-manager.ts";
-import type { JsonAgentSessionEvent } from "../json-event.ts";
+import { isJsonAgentTreeEvent, type JsonAgentSessionEvent, type JsonAgentTreeEvent } from "../json-event.ts";
 import { attachJsonlLineReader, serializeJsonLine } from "./jsonl.ts";
 import type { RpcCommand, RpcResponse, RpcSessionState, RpcSlashCommand } from "./rpc-types.ts";
 
@@ -47,7 +48,7 @@ export interface ModelInfo {
 	reasoning: boolean;
 }
 
-export type RpcEventListener = (event: JsonAgentSessionEvent) => void;
+export type RpcEventListener = (event: JsonAgentSessionEvent | JsonAgentTreeEvent) => void;
 
 // ============================================================================
 // RPC Client
@@ -452,6 +453,30 @@ export class RpcClient {
 		return this.getData<{ messages: AgentMessage[] }>(response).messages;
 	}
 
+	/** List live agents and their session files. */
+	async getAgents(): Promise<AgentInfo[]> {
+		const response = await this.send({ type: "get_agents" });
+		return this.getData<{ agents: AgentInfo[] }>(response).agents;
+	}
+
+	/** Send a user message into a live agent chat. */
+	async sendAgentMessage(agent: string, message: string): Promise<AgentSendResult> {
+		const response = await this.send({ type: "send_agent_message", agent, message });
+		return this.getData<AgentSendResult>(response);
+	}
+
+	/** Stop a live agent. */
+	async stopAgent(name: string, recursive?: boolean): Promise<AgentStopResult> {
+		const response = await this.send({ type: "stop_agent", name, recursive });
+		return this.getData<AgentStopResult>(response);
+	}
+
+	/** Fetch a live agent transcript snapshot. */
+	async getAgentTranscript(name: string): Promise<AgentTranscript> {
+		const response = await this.send({ type: "get_agent_transcript", name });
+		return this.getData<AgentTranscript>(response);
+	}
+
 	/**
 	 * Get available commands (extension commands, prompt templates, skills).
 	 */
@@ -497,6 +522,7 @@ export class RpcClient {
 			}, timeout);
 
 			const unsubscribe = this.onEvent((event) => {
+				if (isJsonAgentTreeEvent(event)) return;
 				events.push(event);
 				if (event.type === "agent_settled") {
 					clearTimeout(timer);
@@ -535,7 +561,7 @@ export class RpcClient {
 			// Otherwise it's an event. Iterate a snapshot so listeners that unsubscribe during dispatch
 			// do not cause later listeners to miss this event.
 			for (const listener of [...this.eventListeners]) {
-				listener(data as JsonAgentSessionEvent);
+				listener(data as JsonAgentSessionEvent | JsonAgentTreeEvent);
 			}
 		} catch {
 			// Ignore non-JSON lines

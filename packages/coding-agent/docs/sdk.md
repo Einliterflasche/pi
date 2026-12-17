@@ -117,6 +117,39 @@ The CLI loads `codemode`, `tool_search`, and MCP as built-in extensions. SDK ses
 
 See the focused examples for [models](../examples/sdk/02-custom-model.ts), [tools](../examples/sdk/05-tools.ts), [extensions](../examples/sdk/06-extensions.ts), and [full control](../examples/sdk/12-full-control.ts).
 
+<a id="agents"></a>
+
+## Agents
+
+`session.agents` exposes the live agent tree in-process and mirrors the model-facing agent tools:
+
+```typescript
+const scout = await session.agents.spawn({
+  name: "scout",
+  fork: true,
+  model: "anthropic/claude-haiku-4-5",
+  tools: ["read", "grep"],
+});
+await session.agents.send("scout", "Check the auth module.");
+const result = await session.agents.await("scout");
+console.log(result.outcome, result.text);
+console.log(session.agents.list());
+await session.agents.stop("scout");
+```
+
+- `spawn(options)` starts an agent and returns immediately. `message` starts a run asynchronously; `report` (default `true`) asks for its final message back. Omitted fields inherit the caller's current model, thinking level, tools, cwd, settings, and system prompt. `tools: []` disables tools; `settings` is a deep-merged in-memory override; `fork: true` copies history before the spawn call. A child with a `message` reports to its spawner; a child with no message starts idle.
+- `send(name, content, options)` sends a user message into that agent's chat and returns the acceptance disposition (`started`, `queued`, or `handled`). With `from: "main"` it sends an agent message from that live agent instead; `report` requests a report back from it.
+- `await(name, { timeoutMs })` waits for the current run and returns an `AgentResult`. Already-idle agents return their latest result. A delivered completion suppresses the pending report to that caller. Incoming messages interrupt the wait. A timeout leaves the target running. `await` does not stop the agent.
+- `list()` returns `AgentInfo` snapshots: name, parent, running/idle, session ID and absolute session file, model, cwd, creation time, and `isCaller`.
+- `view(name)` returns the live transcript entries and messages. Transcripts are normal session files; read stopped transcripts from disk.
+- `stop(name, { recursive = true })` aborts the run, drops queued inputs and pending reports, disposes the session, and frees the name. No report is produced. Recursive stops descendants first; false leaves them running and detached. The root agent itself is owned by the runtime or host.
+- `subscribe(listener)` emits `spawned`, `updated`, `stopped`, `message`, `wake`, and wrapped child `session_event` records. `notify(kind, data)` wakes this session's pending `wait_for_input`.
+- `waitForIdle()` resolves when every live agent is idle and no spawn or delivery is in flight. Print mode uses this before exiting so child reports and any runs they trigger finish first.
+
+The default child factory clones the parent resource loader and settings and creates an independent session with the same `ModelRuntime`. If you pass a custom `ResourceLoader` without `createChild()`, pass `createChildSession` to `createAgentSession()` to build child `AgentSession`s yourself. The CLI and `DefaultResourceLoader` wire this automatically.
+
+Child usage is mirrored into the root session as `usage` entries with `kind: "agent"` and `note` equal to the agent name, counted once per response or usage entry. See [Sessions and Context](sessions.md#agents), [Message Types](message-types.md#agentpeermessage), and the [agents example](../examples/sdk/15-agents.ts).
+
 ## Examples
 
 | Example | Purpose |
@@ -135,6 +168,7 @@ See the focused examples for [models](../examples/sdk/02-custom-model.ts), [tool
 | [Full control](../examples/sdk/12-full-control.ts) | Replace default discovery and state services |
 | [Session runtime](../examples/sdk/13-session-runtime.ts) | Replace the active session safely |
 | [Codemode and MCP](../examples/sdk/14-codemode-mcp.ts) | Add the `codemode`, `tool_search`, and MCP extensions |
+| [Agents](../examples/sdk/15-agents.ts) | Spawn, message, await, list, and stop child agents |
 
 <a id="exports"></a>
 

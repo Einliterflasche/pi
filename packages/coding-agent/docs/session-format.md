@@ -46,6 +46,8 @@ A `message` entry stores an [`AgentMessage`](message-types.md). Message content 
 
 Session entry timestamps are ISO 8601 strings. The nested message timestamp is a Unix timestamp in milliseconds.
 
+Inter-agent messages and reports use the same `message` entry with an [`AgentPeerMessage`](message-types.md#agentpeermessage) (`role: "agent"`). Child agents write their transcripts as ordinary session files in the normal session directory. A forked child's header names the parent file in `parentSession`, and its copied branch stops before the assistant turn that called `spawn_agent`. Child usage is mirrored into the root session as `usage` entries with `kind: "agent"` and `note` equal to the agent name.
+
 ## Entry Base
 
 All entries (except `SessionHeader`) extend `SessionEntryBase`:

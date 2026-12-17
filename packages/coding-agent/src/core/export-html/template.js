@@ -752,6 +752,11 @@
               }
               return labelHtml + `<span class="tree-role-tool">[${escapeHtml(msg.toolName || 'tool')}]</span>`;
             }
+            if (msg.role === 'agent') {
+              const from = msg.from?.name || 'unknown';
+              const content = truncate(normalize(extractContent(msg.content)));
+              return labelHtml + `<span class="tree-custom">[agent ${escapeHtml(from)}]:</span> ${escapeHtml(content)}`;
+            }
             if (msg.role === 'bashExecution') {
               const cmd = truncate(normalize(msg.command || ''));
               return labelHtml + `<span class="tree-role-tool">[bash]:</span> ${escapeHtml(cmd)}`;
@@ -1352,6 +1357,12 @@
             }
             html += '</div>';
             return html;
+          }
+
+          if (msg.role === 'agent') {
+            const from = escapeHtml(msg.from?.name || 'unknown');
+            const content = typeof msg.content === 'string' ? msg.content : extractContent(msg.content);
+            return `<div class="hook-message" id="${entryDomId}">${copyBtnHtml}${tsHtml}<div class="hook-type">[agent ${from}]</div><div class="markdown-content">${safeMarkedParse(content)}</div></div>`;
           }
 
           if (msg.role === 'assistant') {

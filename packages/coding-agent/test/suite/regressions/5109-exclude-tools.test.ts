@@ -52,11 +52,17 @@ describe("regression #5109: exclude tools", () => {
 			expect(allToolNames).toContain("dynamic_tool");
 			expect(harness.session.getActiveToolNames().sort()).toEqual([
 				"abort_job",
+				"await_agent",
 				"await_job",
 				"bash",
 				"dynamic_tool",
 				"edit",
+				"list_agents",
 				"list_jobs",
+				"send_message",
+				"spawn_agent",
+				"stop_agent",
+				"wait_for_input",
 				"write",
 			]);
 			expect(harness.session.systemPrompt).not.toContain("- read:");

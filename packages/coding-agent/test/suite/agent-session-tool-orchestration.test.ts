@@ -180,6 +180,12 @@ describe("AgentSession tool orchestration", () => {
 			"await_job",
 			"abort_job",
 			"list_jobs",
+			"spawn_agent",
+			"send_message",
+			"await_agent",
+			"list_agents",
+			"stop_agent",
+			"wait_for_input",
 		]);
 
 		// --tools and the defaultTools setting name them explicitly.

@@ -17,9 +17,11 @@ import type {
 } from "@earendil-works/pi-ai/compat";
 import { registerFauxProvider, streamSimple } from "@earendil-works/pi-ai/compat";
 import { AgentSession, type AgentSessionEvent } from "../../src/core/agent-session.ts";
+import type { AgentChildSessionFactory } from "../../src/core/agents/types.ts";
 import { AuthStorage } from "../../src/core/auth-storage.ts";
 import type { ExtensionRunner, ExtensionUIContext } from "../../src/core/extensions/index.ts";
 import { convertToLlm } from "../../src/core/messages.ts";
+import { createAgentSession } from "../../src/core/sdk.ts";
 import { SessionManager } from "../../src/core/session-manager.ts";
 import type { Settings } from "../../src/core/settings-manager.ts";
 import { SettingsManager } from "../../src/core/settings-manager.ts";
@@ -127,6 +129,8 @@ export interface HarnessOptions {
 	autoBackgroundAfterMs?: number;
 	/** Override the agent tool execution mode. Default: "sequential". */
 	toolExecution?: "sequential" | "parallel";
+	/** Custom child session factory for spawn_agent tests. */
+	createChildSession?: AgentChildSessionFactory;
 }
 
 export interface Harness {
@@ -140,6 +144,7 @@ export interface Harness {
 	getModel(modelId: string): Model<string> | undefined;
 	setResponses: (responses: FauxResponseStep[]) => void;
 	appendResponses: (responses: FauxResponseStep[]) => void;
+	setResponder: FauxProviderRegistration["setResponder"];
 	getPendingResponseCount: () => number;
 	events: AgentSessionEvent[];
 	eventsOfType<T extends AgentSessionEvent["type"]>(type: T): Extract<AgentSessionEvent, { type: T }>[];
@@ -241,12 +246,40 @@ export async function createHarness(options: HarnessOptions = {}): Promise<Harne
 	const resourceLoader =
 		options.resourceLoader ?? createTestResourceLoader(extensionsResult ? { extensionsResult } : undefined);
 
+	const modelRuntime = getModelRuntime(modelRegistry);
+	const childSessionFactory: AgentChildSessionFactory = async (request) => {
+		if (options.createChildSession) return options.createChildSession(request);
+		const childExtensions = options.extensionFactories?.length
+			? await createTestExtensionsResult(options.extensionFactories, request.cwd)
+			: undefined;
+		const baseChildLoader = createTestResourceLoader(
+			childExtensions ? { extensionsResult: childExtensions } : undefined,
+		);
+		const childLoader =
+			request.systemPrompt !== undefined
+				? { ...baseChildLoader, getSystemPrompt: () => request.systemPrompt }
+				: baseChildLoader;
+		const created = await createAgentSession({
+			cwd: request.cwd,
+			modelRuntime,
+			settingsManager: request.settingsManager,
+			resourceLoader: childLoader,
+			sessionManager: request.sessionManager,
+			model: request.model,
+			thinkingLevel: request.thinkingLevel,
+			tools: request.tools ?? [],
+			agentTree: request.tree,
+			agentName: request.name,
+			agentParentName: request.parent.agentName,
+		});
+		return created.session;
+	};
 	const session = new AgentSession({
 		agent,
 		sessionManager,
 		settingsManager,
 		cwd: tempDir,
-		modelRuntime: getModelRuntime(modelRegistry),
+		modelRuntime,
 		resourceLoader,
 		baseToolsOverride: toolMap,
 		initialActiveToolNames: options.initialActiveToolNames,
@@ -254,6 +287,7 @@ export async function createHarness(options: HarnessOptions = {}): Promise<Harne
 		allowedToolNames: options.allowedToolNames,
 		excludedToolNames: options.excludedToolNames,
 		extensionRunnerRef,
+		createChildSession: childSessionFactory,
 	});
 
 	const events: AgentSessionEvent[] = [];
@@ -271,6 +305,7 @@ export async function createHarness(options: HarnessOptions = {}): Promise<Harne
 		getModel: fauxProvider.getModel,
 		setResponses: fauxProvider.setResponses,
 		appendResponses: fauxProvider.appendResponses,
+		setResponder: fauxProvider.setResponder,
 		getPendingResponseCount: fauxProvider.getPendingResponseCount,
 		events,
 		eventsOfType<T extends AgentSessionEvent["type"]>(type: T) {

@@ -8,6 +8,7 @@
 import type { AgentMessage, ThinkingLevel } from "@earendil-works/pi-agent-core";
 import type { ImageContent, Model } from "@earendil-works/pi-ai";
 import type { PromptDisposition, QueuedInputDisposition, SessionStats } from "../../core/agent-session.ts";
+import type { AgentInfo, AgentSendResult, AgentStopResult, AgentTranscript } from "../../core/agents/types.ts";
 import type { BashResult } from "../../core/bash-executor.ts";
 import type { CompactionResult } from "../../core/compaction/index.ts";
 import type { SessionEntry, SessionTreeNode } from "../../core/session-manager.ts";
@@ -66,6 +67,12 @@ export type RpcCommand =
 	| { id?: string; type: "get_tree" }
 	| { id?: string; type: "get_last_assistant_text" }
 	| { id?: string; type: "set_session_name"; name: string }
+
+	// Agents
+	| { id?: string; type: "get_agents" }
+	| { id?: string; type: "send_agent_message"; agent: string; message: string }
+	| { id?: string; type: "stop_agent"; name: string; recursive?: boolean }
+	| { id?: string; type: "get_agent_transcript"; name: string }
 
 	// Messages
 	| { id?: string; type: "get_messages" }
@@ -228,6 +235,24 @@ export type RpcResponse =
 			data: { text: string | null };
 	  }
 	| { id?: string; type: "response"; command: "set_session_name"; success: true }
+
+	// Agents
+	| { id?: string; type: "response"; command: "get_agents"; success: true; data: { agents: AgentInfo[] } }
+	| {
+			id?: string;
+			type: "response";
+			command: "send_agent_message";
+			success: true;
+			data: AgentSendResult;
+	  }
+	| { id?: string; type: "response"; command: "stop_agent"; success: true; data: AgentStopResult }
+	| {
+			id?: string;
+			type: "response";
+			command: "get_agent_transcript";
+			success: true;
+			data: AgentTranscript;
+	  }
 
 	// Messages
 	| { id?: string; type: "response"; command: "get_messages"; success: true; data: { messages: AgentMessage[] } }

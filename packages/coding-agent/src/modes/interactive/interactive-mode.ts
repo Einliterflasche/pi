@@ -152,6 +152,9 @@ import { ensureTool, type ToolStatus } from "../../utils/tools-manager.ts";
 import { checkForNewPiVersion, type LatestPiRelease } from "../../utils/version-check.ts";
 import { reportBug } from "./bug-report.ts";
 import { createChatViewport } from "./chat-viewport.ts";
+import { AgentMessageComponent } from "./components/agent-message.ts";
+import { AgentSelectorComponent } from "./components/agent-selector.ts";
+import { AgentTranscriptComponent } from "./components/agent-transcript.ts";
 import { ArminComponent } from "./components/armin.ts";
 import { AssistantMessageComponent } from "./components/assistant-message.ts";
 import { BashExecutionComponent } from "./components/bash-execution.ts";
@@ -647,6 +650,9 @@ export class InteractiveMode {
 	// Background job rows: job id -> component. Detached jobs outlive the model-facing tool call.
 	private backgroundJobs = new Map<string, ToolExecutionComponent>();
 	private jobSelector?: JobSelectorComponent;
+	private agentSelector?: AgentSelectorComponent;
+	private activeChild?: AgentSession;
+	private readonly agentDrafts = new WeakMap<AgentSession, string>();
 
 	// Tool output expansion state
 	private toolOutputExpanded = false;
@@ -664,6 +670,7 @@ export class InteractiveMode {
 
 	// Agent subscription unsubscribe function
 	private unsubscribe?: () => void;
+	private unsubscribeAgents?: () => void;
 	private signalCleanupHandlers: Array<() => void> = [];
 
 	// Track if editor is in bash mode (text starts with !)
@@ -743,7 +750,7 @@ export class InteractiveMode {
 
 	// Convenience accessors
 	private get session(): AgentSession {
-		return this.runtimeHost.session;
+		return this.activeChild ?? this.runtimeHost.session;
 	}
 	private get agent() {
 		return this.session.agent;
@@ -769,6 +776,7 @@ export class InteractiveMode {
 			);
 		}
 		this.runtimeHost.setBeforeSessionInvalidate(() => {
+			this.activeChild = undefined;
 			this.resetExtensionUI();
 		});
 		this.runtimeHost.setRebindSession(async () => {
@@ -1399,7 +1407,7 @@ export class InteractiveMode {
 		// Process initial messages
 		if (initialMessage) {
 			try {
-				await this.session.prompt(initialMessage, { images: initialImages });
+				await this.runtimeHost.session.prompt(initialMessage, { images: initialImages });
 			} catch (error: unknown) {
 				const errorMessage = error instanceof Error ? error.message : "Unknown error occurred";
 				this.showError(errorMessage);
@@ -1409,7 +1417,7 @@ export class InteractiveMode {
 		if (initialMessages) {
 			for (const message of initialMessages) {
 				try {
-					await this.session.prompt(message);
+					await this.runtimeHost.session.prompt(message);
 				} catch (error: unknown) {
 					const errorMessage = error instanceof Error ? error.message : "Unknown error occurred";
 					this.showError(errorMessage);
@@ -1421,7 +1429,7 @@ export class InteractiveMode {
 		while (true) {
 			const userInput = await this.getUserInput();
 			try {
-				await this.session.prompt(userInput);
+				await this.runtimeHost.session.prompt(userInput);
 			} catch (error: unknown) {
 				const errorMessage = error instanceof Error ? error.message : "Unknown error occurred";
 				this.showError(errorMessage);
@@ -2206,14 +2214,16 @@ export class InteractiveMode {
 	 */
 	private async bindCurrentSessionExtensions(): Promise<void> {
 		const uiContext = this.createExtensionUIContext();
-		await this.session.bindExtensions({
+		const session = this.session;
+		await session.bindExtensions({
 			uiContext,
 			mode: "tui",
 			abortHandler: () => {
-				this.restoreQueuedMessagesToEditor({ abort: true });
+				if (this.session === session) this.restoreQueuedMessagesToEditor({ abort: true });
+				else void session.abort();
 			},
 			commandContextActions: {
-				waitForIdle: () => this.session.waitForIdle(),
+				waitForIdle: () => session.waitForIdle(),
 				newSession: async (options) => {
 					this.clearStatusIndicator();
 					try {
@@ -2235,7 +2245,7 @@ export class InteractiveMode {
 					}
 				},
 				navigateTree: async (targetId, options) => {
-					const result = await this.session.navigateTree(targetId, {
+					const result = await session.navigateTree(targetId, {
 						summarize: options?.summarize,
 						customInstructions: options?.customInstructions,
 						replaceInstructions: options?.replaceInstructions,
@@ -2245,6 +2255,7 @@ export class InteractiveMode {
 						return { cancelled: true };
 					}
 
+					if (session !== this.session) return { cancelled: false };
 					this.chatContainer.clear();
 					this.renderInitialMessages();
 					if (result.editorText && !this.editor.getText().trim()) {
@@ -2340,6 +2351,8 @@ export class InteractiveMode {
 
 		this.unsubscribe?.();
 		this.unsubscribe = undefined;
+		this.unsubscribeAgents?.();
+		this.unsubscribeAgents = undefined;
 		this.programStatus.reset();
 		this.programResume?.report();
 		this.applyRuntimeSettings();
@@ -2541,6 +2554,7 @@ export class InteractiveMode {
 				})();
 			},
 			getSystemPrompt: () => this.session.systemPrompt,
+			agents: this.session.agents,
 		});
 
 		// Set up the extension shortcut handler on the default editor
@@ -2994,7 +3008,7 @@ export class InteractiveMode {
 	private showExtensionSelector(
 		title: string,
 		options: string[],
-		opts?: ExtensionUIDialogOptions,
+		opts?: ExtensionUIDialogOptions & { description?: string },
 	): Promise<string | undefined> {
 		return new Promise((resolve) => {
 			if (opts?.signal?.aborted) {
@@ -3016,7 +3030,12 @@ export class InteractiveMode {
 				options,
 				(option) => finish(option),
 				() => finish(undefined),
-				{ tui: this.ui, timeout: opts?.timeout, onToggleToolsExpanded: () => this.toggleToolOutputExpansion() },
+				{
+					tui: this.ui,
+					timeout: opts?.timeout,
+					description: opts?.description,
+					onToggleToolsExpanded: () => this.toggleToolOutputExpansion(),
+				},
 			);
 			this.pushExtensionDialog(selector, dialogBlockedStatus(opts?.blockedKind ?? "question", title));
 		});
@@ -3368,6 +3387,7 @@ export class InteractiveMode {
 			this.ui.requestRender();
 		};
 		this.footer.onOpenJobs = () => this.showJobSelector();
+		this.footer.onOpenAgents = () => this.showAgentsCommand();
 
 		// Register app action handlers
 		this.defaultEditor.onAction("app.clear", () => this.handleCtrlC());
@@ -3534,6 +3554,11 @@ export class InteractiveMode {
 				this.editor.setText("");
 				return;
 			}
+			if (text === "/agents") {
+				this.editor.setText("");
+				this.showAgentsCommand();
+				return;
+			}
 			if (text === "/jobs") {
 				this.editor.setText("");
 				this.showJobSelector();
@@ -3674,6 +3699,17 @@ export class InteractiveMode {
 			// First, move any pending bash components to chat
 			this.flushPendingBashComponents();
 
+			// The main input loop can still be awaiting a root turn while we chat with a child.
+			if (this.activeChild) {
+				const child = this.activeChild;
+				this.editor.addToHistory?.(text);
+				try {
+					await child.prompt(text);
+				} catch (error) {
+					this.showError(`${child.agentName}: ${error instanceof Error ? error.message : String(error)}`);
+				}
+				return;
+			}
 			if (this.onInputCallback) {
 				this.onInputCallback(text);
 			} else {
@@ -3687,6 +3723,22 @@ export class InteractiveMode {
 		this.refreshBackgroundJobs();
 		this.unsubscribe = this.session.subscribe(async (event) => {
 			await this.handleEvent(event);
+		});
+		if (this.unsubscribeAgents) return;
+		this.unsubscribeAgents = this.runtimeHost.session.agents.subscribe((event) => {
+			if (event.type !== "spawned" && event.type !== "stopped" && event.type !== "updated") return;
+			if (event.type === "stopped" && event.agent.sessionId === this.activeChild?.sessionId) {
+				if (this.activeSelectorToken) {
+					this.disposeActiveSelector();
+					this.restoreEditorAfterSelector();
+				}
+				this.switchAgentChat(this.runtimeHost.session);
+				this.showStatus(`${event.agent.name} stopped. Returned to ${this.session.agentName}.`);
+			}
+			this.footer.refreshAgents();
+			if (!this.footer.hasWidgets && this.footer.focused) this.ui.setFocus(this.editor);
+			this.agentSelector?.updateAgents(this.session.agents.list());
+			this.ui.requestRender();
 		});
 	}
 
@@ -3798,6 +3850,9 @@ export class InteractiveMode {
 				} else if (event.message.role === "user") {
 					this.addMessageToChat(event.message);
 					this.updatePendingMessagesDisplay();
+					this.ui.requestRender();
+				} else if (event.message.role === "agent") {
+					this.addMessageToChat(event.message);
 					this.ui.requestRender();
 				} else if (event.message.role === "assistant") {
 					this.streamingComponent = new AssistantMessageComponent(
@@ -4287,6 +4342,18 @@ export class InteractiveMode {
 					component.setExpanded(this.toolOutputExpanded);
 					this.chatContainer.addChild(component);
 				}
+				break;
+			}
+			case "agent": {
+				this.chatContainer.addChild(new Spacer(1));
+				const component = new AgentMessageComponent(
+					message,
+					this.getMarkdownThemeWithSettings(),
+					this.outputPad,
+					this.getMarkdownTransformers(),
+				);
+				component.setExpanded(this.toolOutputExpanded);
+				this.chatContainer.addChild(component);
 				break;
 			}
 			case "compactionSummary": {
@@ -5347,6 +5414,14 @@ export class InteractiveMode {
 		dispose?.();
 	}
 
+	private restoreEditorAfterSelector(): void {
+		// The editor missed invalidations while the selector replaced it, such as a theme change.
+		this.editor.invalidate();
+		this.editorContainer.clear();
+		this.editorContainer.addChild(this.editor);
+		this.ui.setFocus(this.editor);
+	}
+
 	/**
 	 * Shows a selector component in place of the editor.
 	 * @param create Factory that receives a `done` callback and returns the component and focus target
@@ -5361,11 +5436,7 @@ export class InteractiveMode {
 			if (this.activeSelectorToken !== token) return;
 			this.activeSelectorToken = undefined;
 			this.activeSelectorDispose = undefined;
-			// The editor missed invalidations while the selector replaced it, such as a theme change.
-			this.editor.invalidate();
-			this.editorContainer.clear();
-			this.editorContainer.addChild(this.editor);
-			this.ui.setFocus(this.editor);
+			this.restoreEditorAfterSelector();
 		};
 		const created = create(done);
 		dispose = created.dispose;
@@ -6017,6 +6088,10 @@ export class InteractiveMode {
 	}
 
 	private showUserMessageSelector(): void {
+		if (this.activeChild) {
+			this.showStatus("Switch to the root agent to fork a session");
+			return;
+		}
 		const userMessages = this.session.getUserMessagesForForking();
 
 		if (userMessages.length === 0) {
@@ -6055,6 +6130,10 @@ export class InteractiveMode {
 	}
 
 	private async handleCloneCommand(): Promise<void> {
+		if (this.activeChild) {
+			this.showStatus("Switch to the root agent to clone a session");
+			return;
+		}
 		const leafId = this.sessionManager.getLeafId();
 		if (!leafId) {
 			this.showStatus("Nothing to clone yet");
@@ -6228,6 +6307,128 @@ export class InteractiveMode {
 			};
 			return { component: selector, focus: selector };
 		});
+	}
+
+	private showAgentsCommand(): void {
+		this.showSelector((done) => {
+			const selector = new AgentSelectorComponent();
+			selector.updateAgents(this.session.agents.list());
+			selector.onClose = done;
+			selector.onChat = (id) => {
+				done();
+				const target = this.session.getAgentSession(id);
+				if (!target || target === this.session) return;
+				if (this.session.isBashRunning || this.session.isCompacting || this.compactionQueuedMessages.length) {
+					this.showStatus("Finish the shell command or compaction before switching chats");
+					return;
+				}
+				this.switchAgentChat(target);
+			};
+			selector.onActions = async (id) => {
+				done();
+				const target = this.session.getAgentSession(id);
+				if (target && (await this.showAgentActions(target.agentName))) this.showAgentsCommand();
+			};
+			this.agentSelector = selector;
+			return {
+				component: selector,
+				focus: selector,
+				dispose: () => {
+					this.agentSelector = undefined;
+				},
+			};
+		});
+	}
+
+	private switchAgentChat(target: AgentSession): void {
+		this.agentDrafts.set(this.session, this.editor.getExpandedText?.() ?? this.editor.getText());
+		this.unsubscribe?.();
+		this.clearStatusIndicator();
+		const previousEscape = this.retryEscapeHandler ?? this.autoCompactionEscapeHandler;
+		if (previousEscape) this.defaultEditor.onEscape = previousEscape;
+		this.retryEscapeHandler = this.autoCompactionEscapeHandler = undefined;
+		this.activeChild = target === this.runtimeHost.session ? undefined : target;
+		// Both sessions are already bound. Rebinding extensions would fire session_start again.
+		this.programStatus.reset();
+		this.applyRuntimeSettings();
+		this.setupAutocompleteProvider();
+		this.editor.setText(this.agentDrafts.get(target) ?? "");
+		this.renderCurrentSessionState();
+		this.subscribeToAgent();
+		this.updatePendingMessagesDisplay();
+		this.updateTerminalTitle();
+		if (this.settingsManager.getShowTerminalProgress()) this.ui.terminal.setProgress(target.isStreaming);
+		if (target.isStreaming && this.workingVisible) this.showWorkingStatusIndicator();
+		const message = target.state.streamingMessage;
+		if (message?.role === "assistant") void this.handleEvent({ type: "message_start", message });
+		this.ui.requestRender(true);
+	}
+
+	private async showAgentActions(name: string): Promise<boolean> {
+		while (true) {
+			const info = this.session.agents.list().find((agent) => agent.name === name);
+			if (!info) {
+				this.showStatus(`Agent "${name}" is no longer running`);
+				return true;
+			}
+			const actions = ["View transcript", "Send message"];
+			if (!info.isRoot) actions.push("Stop agent", "Stop agent and descendants");
+			actions.push("Back");
+			const choice = await this.showExtensionSelector(`Agent ${name} (${info.status})`, actions, {
+				description: `${info.model ?? "no model"} · ${info.cwd} · ${info.sessionFile ?? "in-memory"}`,
+			});
+			if (!choice) return false;
+			if (choice === "Back") return true;
+			if (choice === "View transcript") {
+				try {
+					this.session.agents.view(name);
+				} catch (error) {
+					this.showError(error instanceof Error ? error.message : String(error));
+					return true;
+				}
+				await this.showExtensionCustom(
+					(tui, _theme, _keybindings, done) =>
+						new AgentTranscriptComponent(this.session, name, tui, () => done(undefined)),
+					{
+						overlay: true,
+						overlayOptions: { anchor: "center", width: "90%", maxHeight: "80%" },
+					},
+				);
+				continue;
+			}
+			if (choice === "Send message") {
+				const message = await this.showExtensionInput(
+					`Message ${name}`,
+					"Send a user message into this agent chat",
+				);
+				if (message?.trim()) {
+					try {
+						const result = await this.session.agents.send(name, message);
+						const delivery = result.disposition === "queued" ? "injected into its run" : "started a run";
+						this.showStatus(`Sent to ${name} (${delivery})`);
+					} catch (error) {
+						this.showError(error instanceof Error ? error.message : String(error));
+					}
+				}
+				continue;
+			}
+			if (choice === "Stop agent" || choice === "Stop agent and descendants") {
+				const recursive = choice === "Stop agent and descendants";
+				const confirmed = await this.showExtensionConfirm(
+					`Stop ${name}${recursive ? " and its descendants" : ""}?`,
+					"Its run is aborted, queued inputs and pending reports are dropped, and its session is disposed. The transcript stays on disk.",
+				);
+				if (!confirmed) continue;
+				try {
+					const result = await this.runtimeHost.session.agents.stop(name, { recursive });
+					this.showStatus(`Stopped: ${result.stopped.join(", ")}`);
+					return true;
+				} catch (error) {
+					this.showError(error instanceof Error ? error.message : String(error));
+					return true;
+				}
+			}
+		}
 	}
 
 	private showSessionSelector(): void {
@@ -7685,6 +7886,7 @@ export class InteractiveMode {
 		this.clearExtensionTerminalInputListeners();
 		this.footer.dispose();
 		this.footerDataProvider.dispose();
+		this.unsubscribeAgents?.();
 		if (this.unsubscribe) {
 			this.unsubscribe();
 		}

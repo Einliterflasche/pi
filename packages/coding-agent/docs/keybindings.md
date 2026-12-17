@@ -157,9 +157,11 @@ On native Windows, `app.suspend` has no default because Windows terminals do not
 | `app.thinking.save` | `ctrl+s` | Save current thinking level to settings |
 | `app.thinking.toggle` | `ctrl+t` | Collapse or expand thinking blocks |
 
-### Background jobs
+### Agents and background jobs
 
-Press Down on the last editor line to focus the job count, then Enter to open the list. Up or Escape returns to the editor.
+Press Down on the last editor line to focus the footer. Use Left and Right to move between jobs and agents, Enter to open the selected list, and Up or Escape to return to the editor.
+
+Run `/agents` to open the agent list directly. Enter switches to the selected live chat. Each chat keeps its own draft. Select `main` to return to the root chat. Right opens the selected agent's transcript, messaging, and stop actions.
 
 Run `/jobs` to open the current chat's job list. Press Enter on a job to see its stdout and stderr with their file paths. Escape goes back one level.
 

@@ -69,7 +69,7 @@ export function declareToolsForModel(
 	tools: readonly AgentTool<any>[],
 	jobsEnabled: boolean,
 ): ReturnType<typeof toToolDeclaration>[] {
-	const inject = jobsEnabled && hasJobControlTools(tools);
+	const hasControls = jobsEnabled && hasJobControlTools(tools);
 	return tools.map((tool) => {
 		const declaration = toToolDeclaration(tool);
 		const parameters = declaration.parameters as Record<string, unknown>;
@@ -77,7 +77,7 @@ export function declareToolsForModel(
 		if (isRecord(properties) && hasOwn(properties, BLOCKING_PARAMETER)) {
 			throw new Error(`Tool "${tool.name}" declares the reserved parameter "${BLOCKING_PARAMETER}"`);
 		}
-		if (!inject) return declaration;
+		if (!hasControls || tool.allowBackground === false) return declaration;
 		if (properties !== undefined && !isRecord(properties)) {
 			throw new Error(`Tool "${tool.name}" has an unsupported parameter schema for background jobs`);
 		}

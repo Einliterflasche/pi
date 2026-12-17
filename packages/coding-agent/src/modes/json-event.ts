@@ -1,5 +1,6 @@
-import type { Usage } from "@earendil-works/pi-ai";
+import type { ImageContent, TextContent, Usage } from "@earendil-works/pi-ai";
 import type { AgentSessionEvent } from "../core/agent-session.ts";
+import type { AgentInfo, AgentRef, AgentTreeEvent, AgentWake } from "../core/agents/types.ts";
 
 type WithoutPartial<T> = T extends { partial: unknown } ? Omit<T, "partial"> : T;
 
@@ -58,4 +59,57 @@ export function toJsonEvent(event: AgentSessionEvent): JsonAgentSessionEvent {
 		usage: event.message.usage,
 		assistantMessageEvent: toJsonAssistantMessageEvent(event.assistantMessageEvent),
 	};
+}
+
+/** Agent tree events on the JSON and RPC stdout protocols. */
+export type JsonAgentTreeEvent =
+	| { type: "agent_update"; agent: AgentInfo }
+	| { type: "agent_stopped"; agent: AgentInfo; recursive: boolean }
+	| {
+			type: "agent_message";
+			kind: "message" | "report" | "user";
+			from: AgentRef;
+			to: AgentRef;
+			content: string | (TextContent | ImageContent)[];
+			report: boolean;
+	  }
+	| { type: "agent_wake"; agent: AgentRef; wake: AgentWake }
+	| { type: "agent_event"; agent: AgentRef; event: JsonAgentSessionEvent };
+
+/** Whether a stdout event came from the agent tree rather than the root session. */
+export function isJsonAgentTreeEvent(event: JsonAgentSessionEvent | JsonAgentTreeEvent): event is JsonAgentTreeEvent {
+	switch (event.type) {
+		case "agent_update":
+		case "agent_stopped":
+		case "agent_message":
+		case "agent_wake":
+		case "agent_event":
+			return true;
+		default:
+			return false;
+	}
+}
+
+/** Convert an agent tree event to its stdout protocol shape. */
+export function toJsonAgentTreeEvent(event: AgentTreeEvent): JsonAgentTreeEvent {
+	switch (event.type) {
+		case "spawned":
+		case "updated":
+			return { type: "agent_update", agent: event.agent };
+		case "stopped":
+			return { type: "agent_stopped", agent: event.agent, recursive: event.recursive };
+		case "message":
+			return {
+				type: "agent_message",
+				kind: event.kind,
+				from: event.from,
+				to: event.to,
+				content: event.content,
+				report: event.report,
+			};
+		case "wake":
+			return { type: "agent_wake", agent: event.agent, wake: event.wake };
+		case "session_event":
+			return { type: "agent_event", agent: event.agent, event: toJsonEvent(event.event) };
+	}
 }

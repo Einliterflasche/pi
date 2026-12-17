@@ -175,6 +175,7 @@ export function registerFauxProvider(options: RegisterFauxProviderOptions = {}):
 		state: core.state,
 		setResponses: core.setResponses,
 		appendResponses: core.appendResponses,
+		setResponder: core.setResponder,
 		getPendingResponseCount: core.getPendingResponseCount,
 		unregister() {
 			unregisterApiProviders(sourceId);

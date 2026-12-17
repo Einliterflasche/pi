@@ -65,15 +65,21 @@ describe("defaultTools setting", () => {
 				.sort(),
 		).toEqual([
 			"abort_job",
+			"await_agent",
 			"await_job",
 			"bash",
 			"edit",
 			"find",
 			"grep",
+			"list_agents",
 			"list_jobs",
 			"ls",
 			"powershell",
 			"read",
+			"send_message",
+			"spawn_agent",
+			"stop_agent",
+			"wait_for_input",
 			"write",
 		]);
 		expect(session.getActiveToolNames()).toEqual(["grep", "find"]);
@@ -107,12 +113,18 @@ describe("defaultTools setting", () => {
 
 		expect(session.getActiveToolNames().sort()).toEqual([
 			"abort_job",
+			"await_agent",
 			"await_job",
 			"bash",
 			"edit",
 			"inactive_tool",
+			"list_agents",
 			"list_jobs",
 			"read",
+			"send_message",
+			"spawn_agent",
+			"stop_agent",
+			"wait_for_input",
 		]);
 		session.dispose();
 	});
@@ -199,13 +211,19 @@ describe("defaultTools setting", () => {
 		expect(session.getActiveToolNames().sort()).toEqual([
 			"abort_job",
 			"active_tool",
+			"await_agent",
 			"await_job",
 			"bash",
 			"edit",
 			"grep",
 			"inactive_tool",
+			"list_agents",
 			"list_jobs",
 			"read",
+			"send_message",
+			"spawn_agent",
+			"stop_agent",
+			"wait_for_input",
 		]);
 		session.dispose();
 
@@ -271,6 +289,12 @@ describe("defaultTools setting", () => {
 				"await_job",
 				"abort_job",
 				"list_jobs",
+				"spawn_agent",
+				"send_message",
+				"await_agent",
+				"list_agents",
+				"stop_agent",
+				"wait_for_input",
 			]);
 			session.setActiveToolsByName(["read", "edit", "write"]);
 
@@ -317,12 +341,18 @@ describe("defaultTools setting", () => {
 			await excluded.reload();
 			expect(excluded.getActiveToolNames().sort()).toEqual([
 				"abort_job",
+				"await_agent",
 				"await_job",
 				"bash",
 				"edit",
 				"inactive_tool",
+				"list_agents",
 				"list_jobs",
 				"read",
+				"send_message",
+				"spawn_agent",
+				"stop_agent",
+				"wait_for_input",
 				"write",
 			]);
 			excluded.dispose();
@@ -493,11 +523,17 @@ describe("defaultTools setting", () => {
 			expect(session.getActiveToolNames().sort()).toEqual([
 				"abort_job",
 				"active_tool",
+				"await_agent",
 				"await_job",
 				"bash",
 				"edit",
+				"list_agents",
 				"list_jobs",
 				"read",
+				"send_message",
+				"spawn_agent",
+				"stop_agent",
+				"wait_for_input",
 				"write",
 			]);
 			session.dispose();
@@ -520,15 +556,21 @@ describe("defaultTools setting", () => {
 				.sort(),
 		).toEqual([
 			"abort_job",
+			"await_agent",
 			"await_job",
 			"bash",
 			"edit",
 			"find",
 			"grep",
+			"list_agents",
 			"list_jobs",
 			"ls",
 			"powershell",
 			"read",
+			"send_message",
+			"spawn_agent",
+			"stop_agent",
+			"wait_for_input",
 			"write",
 		]);
 		expect(session.getActiveToolNames()).toEqual(["ls"]);

@@ -80,16 +80,22 @@ describe("regression #3592: no-builtin-tools keeps extension tools enabled", () 
 				.sort(),
 		).toEqual([
 			"abort_job",
+			"await_agent",
 			"await_job",
 			"bash",
 			"dynamic_tool",
 			"edit",
 			"find",
 			"grep",
+			"list_agents",
 			"list_jobs",
 			"ls",
 			"powershell",
 			"read",
+			"send_message",
+			"spawn_agent",
+			"stop_agent",
+			"wait_for_input",
 			"write",
 		]);
 		expect(session.getActiveToolNames()).toEqual(["dynamic_tool"]);

@@ -81,6 +81,14 @@ Run `/bug [description]` to prepare a private report for the Pi developers. You 
 
 The report includes environment and provider configuration without credential values, plus recorded error diagnostics. Upload it through `radius.pi.dev` or export the same report as a zip to inspect and share yourself. Uploads do not require a login; Radius authentication attributes the report to your account so the developers can follow up. If an upload fails, Pi offers to export the zip.
 
+## Agents
+
+Root session `main` and its child agents share one live namespace. The model reaches them through `spawn_agent`, `send_message`, `await_agent`, `list_agents`, `stop_agent`, and `wait_for_input`; hosts can use `/agents` in interactive mode or `session.agents` in the SDK. Each child has its own `AgentSession`, extension runtime, and ordinary session file under the normal sessions directory, so any agent or user can read any transcript with normal file tools.
+
+Children inherit the spawning agent's current model, thinking level, tools, cwd, settings, and system prompt unless overridden. `fork: true` copies the parent's context up to the spawn call, excluding the assistant turn and tool batch that issued it; the new session header links `parentSession`. Child settings overrides are in-memory only. Stopping an agent recursively disposes descendants by default, drops queued inputs and pending reports, and frees its name; transcripts stay on disk. Session replacement, `/new`, `/resume`, `/fork`, `/reload`, and exit dispose the live agent tree.
+
+A child reports its final assistant message or error to every requester whose message joined its run and asked for a report. Reports start an idle requester and are injected into a busy one. `await_agent` waits for settlement without consuming or repeating the report. Aborts and stops produce no report. Child usage appears in the root session's totals through `usage` entries with `kind: "agent"`.
+
 ## Background jobs
 
 Background jobs are in-memory. Each job automatically delivers its output, error, or cancellation to the owning session as a `job_result` message. This starts an idle session or queues the message for a busy one. `await_job` waits for settlement and returns status only. The handle and delivered output persist in the transcript, but the live job registry does not survive replacement, reload, or restart. Pi keeps each job's input and logs available until the session is disposed, replaced, reloaded, or reset. It then cancels running jobs and removes the job directories. On exit Pi also attempts cleanup. At startup Pi removes abandoned job directories older than 24 hours when it can confirm their owner process is gone.

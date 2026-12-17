@@ -28,7 +28,7 @@ import {
 import { killTrackedDetachedChildren } from "../../utils/shell.ts";
 import { writeDiagnosticsToStderr } from "../diagnostics-stderr.ts";
 import { type Theme, theme } from "../interactive/theme/theme.ts";
-import { toJsonEvent } from "../json-event.ts";
+import { toJsonAgentTreeEvent, toJsonEvent } from "../json-event.ts";
 import { attachJsonlLineReader, serializeJsonLine } from "./jsonl.ts";
 import type {
 	RpcCommand,
@@ -56,6 +56,7 @@ export async function runRpcMode(runtimeHost: AgentSessionRuntime): Promise<neve
 	takeOverStdout();
 	let session = runtimeHost.session;
 	let unsubscribe: (() => void) | undefined;
+	let unsubscribeAgents: (() => void) | undefined;
 	let unsubscribeBackpressure: (() => void) | undefined;
 
 	const output = (obj: RpcResponse | RpcExtensionUIRequest | object) => {
@@ -325,12 +326,16 @@ export async function runRpcMode(runtimeHost: AgentSessionRuntime): Promise<neve
 		session = runtimeHost.session;
 		// Subscribe before binding so events emitted by session_start handlers (e.g. appended entries) reach the client.
 		unsubscribe?.();
+		unsubscribeAgents?.();
 		unsubscribeBackpressure?.();
 		unsubscribe = session.subscribe((event) => {
 			output(toJsonEvent(event));
 			if (event.type === "agent_settled") {
 				checkShutdownRequested();
 			}
+		});
+		unsubscribeAgents = session.agents.subscribe((event) => {
+			output(toJsonAgentTreeEvent(event));
 		});
 		unsubscribeBackpressure = session.agent.subscribe(async () => {
 			await waitForRawStdoutBackpressure();
@@ -683,6 +688,30 @@ export async function runRpcMode(runtimeHost: AgentSessionRuntime): Promise<neve
 			}
 
 			// =================================================================
+			// Agents
+			// =================================================================
+
+			case "get_agents": {
+				return success(id, "get_agents", { agents: session.agents.list() });
+			}
+
+			case "send_agent_message": {
+				const result = await session.agents.send(command.agent, command.message);
+				return success(id, "send_agent_message", result);
+			}
+
+			case "stop_agent": {
+				const result = await session.agents.stop(command.name, {
+					...(command.recursive !== undefined ? { recursive: command.recursive } : {}),
+				});
+				return success(id, "stop_agent", result);
+			}
+
+			case "get_agent_transcript": {
+				return success(id, "get_agent_transcript", session.agents.view(command.name));
+			}
+
+			// =================================================================
 			// Commands (available for invocation via prompt)
 			// =================================================================
 
@@ -733,6 +762,7 @@ export async function runRpcMode(runtimeHost: AgentSessionRuntime): Promise<neve
 		if (shuttingDown) return;
 		shuttingDown = true;
 		unsubscribe?.();
+		unsubscribeAgents?.();
 		unsubscribeBackpressure?.();
 		await runtimeHost.dispose();
 		detachInput();

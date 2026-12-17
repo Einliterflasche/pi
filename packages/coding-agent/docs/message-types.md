@@ -195,7 +195,7 @@ interface NestedToolCallRecord {
 
 ## Coding-agent messages
 
-The coding-agent package extends `AgentMessage` with four roles.
+The coding-agent package extends `AgentMessage` with five roles.
 
 ### BashExecutionMessage
 
@@ -261,6 +261,21 @@ interface CompactionSummaryMessage {
 
 Pi creates this context message from a persisted `compaction` entry.
 
+### AgentPeerMessage
+
+A message from another live agent, or the final report of a finished agent. It persists as an ordinary `message` entry with role `agent` in the receiving agent's session.
+
+```typescript
+interface AgentPeerMessage {
+  role: "agent";
+  from: { name: string; sessionId?: string };
+  content: string | (TextContent | ImageContent)[];
+  timestamp: number;
+}
+```
+
+Pi converts it to a user message for model requests, prefixed with a sender header (`[message from agent <name> (session <id>)]`). Transcript viewers show it with the sender name. A report is this message delivered to each requester whose message joined the finished run and asked for a report; direct `await_agent` results suppress that report for the requester.
+
 ## AgentMessage union
 
 In the coding agent, the union is equivalent to:
@@ -274,7 +289,8 @@ type AgentMessage =
   | BashExecutionMessage
   | CustomMessage
   | BranchSummaryMessage
-  | CompactionSummaryMessage;
+  | CompactionSummaryMessage
+  | AgentPeerMessage;
 ```
 
 At the lower-level agent package, `AgentMessage` is `Message | CustomAgentMessages[keyof CustomAgentMessages]`. Applications can add roles through TypeScript declaration merging, so consumers should tolerate unknown custom roles when they accept messages from an augmented host.

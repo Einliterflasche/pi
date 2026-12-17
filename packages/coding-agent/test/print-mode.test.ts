@@ -18,6 +18,7 @@ type FakeSession = {
 		jobs: { list: () => unknown[] };
 	};
 	state: { messages: AssistantMessage[] };
+	agents: { waitForIdle: () => Promise<void>; subscribe: () => () => void };
 	extensionRunner: FakeExtensionRunner;
 	bindExtensions: ReturnType<typeof vi.fn>;
 	subscribe: ReturnType<typeof vi.fn>;
@@ -71,6 +72,7 @@ function createRuntimeHost(assistantMessage: AssistantMessage): FakeRuntimeHost 
 		sessionManager: { getHeader: () => undefined },
 		agent: { waitForIdle: async () => {}, subscribe: vi.fn(() => () => {}), jobs: { list: () => [] } },
 		state,
+		agents: { waitForIdle: async () => {}, subscribe: () => () => {} },
 		extensionRunner,
 		bindExtensions: vi.fn(async () => {}),
 		subscribe: vi.fn(() => () => {}),

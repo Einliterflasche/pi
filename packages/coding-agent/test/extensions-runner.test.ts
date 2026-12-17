@@ -97,6 +97,28 @@ describe("ExtensionRunner", () => {
 		setModel: async () => false,
 		getThinkingLevel: () => "off",
 		setThinkingLevel: () => {},
+		notify: () => {},
+		getAgents: () => ({
+			list: () => [],
+			view: () => {
+				throw new Error("not used");
+			},
+			spawn: async () => {
+				throw new Error("not used");
+			},
+			send: async () => {
+				throw new Error("not used");
+			},
+			await: async () => {
+				throw new Error("not used");
+			},
+			stop: async () => {
+				throw new Error("not used");
+			},
+			notify: () => {},
+			subscribe: () => () => {},
+			waitForIdle: async () => {},
+		}),
 	};
 
 	const extensionContextActions: ExtensionContextActions = {

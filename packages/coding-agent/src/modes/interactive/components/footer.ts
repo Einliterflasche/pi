@@ -64,6 +64,9 @@ export class FooterComponent implements Component, Focusable {
 	focused = false;
 	jobCount = 0;
 	onOpenJobs?: () => void;
+	onOpenAgents?: () => void;
+	private selected: "agents" | "jobs" = "agents";
+	private agentLabel = "";
 	onReturnToEditor?: (data?: string) => void;
 
 	private autoCompactEnabled = true;
@@ -74,10 +77,25 @@ export class FooterComponent implements Component, Focusable {
 	constructor(session: AgentSession, footerData: ReadonlyFooterDataProvider) {
 		this.session = session;
 		this.footerData = footerData;
+		this.refreshAgents();
+	}
+
+	refreshAgents(): void {
+		const agents = this.session.agents.list();
+		const count = agents.length - 1;
+		const running = agents.filter((agent) => !agent.isRoot && agent.status === "running").length;
+		this.agentLabel =
+			count > 0
+				? `${this.session.agentName} · ${count} agent${count === 1 ? "" : "s"}${running ? ` (${running} running)` : ""}`
+				: "";
 	}
 
 	get hasWidgets(): boolean {
-		return this.jobCount > 0;
+		return this.jobCount > 0 || !!this.agentLabel;
+	}
+
+	private get activeWidget(): "jobs" | "agents" {
+		return !this.jobCount ? "agents" : !this.agentLabel ? "jobs" : this.selected;
 	}
 
 	handleInput(data: string): void {
@@ -87,7 +105,12 @@ export class FooterComponent implements Component, Focusable {
 		}
 		const kb = getKeybindings();
 		if (kb.matches(data, "tui.select.confirm")) {
-			this.onOpenJobs?.();
+			if (this.activeWidget === "agents") this.onOpenAgents?.();
+			else this.onOpenJobs?.();
+		} else if (kb.matches(data, "tui.editor.cursorLeft")) {
+			this.selected = "agents";
+		} else if (kb.matches(data, "tui.editor.cursorRight")) {
+			this.selected = "jobs";
 		} else if (kb.matches(data, "tui.select.up") || kb.matches(data, "tui.select.cancel")) {
 			this.onReturnToEditor?.();
 		} else if (!kb.matches(data, "tui.select.down")) {
@@ -97,6 +120,7 @@ export class FooterComponent implements Component, Focusable {
 
 	setSession(session: AgentSession): void {
 		this.session = session;
+		this.refreshAgents();
 	}
 
 	setAutoCompactEnabled(enabled: boolean): void {
@@ -325,11 +349,19 @@ export class FooterComponent implements Component, Focusable {
 		const ellipsis = theme.fg("dim", "...");
 		if (!this.hasWidgets) return truncateToWidth(location, width, ellipsis);
 
-		const label = `${this.jobCount} background job${this.jobCount === 1 ? "" : "s"}`;
-		const jobs = theme.fg("accent", this.focused ? theme.inverse(label) : label);
-		const separator = this.focused ? " › " : " • ";
-		const remaining = width - visibleWidth(jobs) - separator.length;
-		if (remaining < 4) return truncateToWidth(jobs, width, "");
-		return truncateToWidth(location, remaining, ellipsis) + theme.fg("dim", separator) + jobs;
+		const selected = this.focused ? this.activeWidget : undefined;
+		const jobsLabel = `${this.jobCount} background job${this.jobCount === 1 ? "" : "s"}`;
+		const jobs = this.jobCount ? theme.fg("accent", selected === "jobs" ? theme.inverse(jobsLabel) : jobsLabel) : "";
+		const agents = this.agentLabel
+			? theme.fg("success", selected === "agents" ? theme.inverse(this.agentLabel) : this.agentLabel)
+			: "";
+		const widgets = [agents, jobs].filter(Boolean).join(theme.fg("dim", selected === "jobs" ? " › " : " • "));
+		const remaining = width - visibleWidth(widgets) - 3;
+		if (remaining < 4) {
+			const priority = agents && selected !== "jobs" ? agents : jobs;
+			return truncateToWidth(remaining < -3 ? priority : widgets, width, "");
+		}
+		const separator = selected && (!agents || selected === "agents") ? " › " : " • ";
+		return truncateToWidth(location, remaining, ellipsis) + theme.fg("dim", separator) + widgets;
 	}
 }

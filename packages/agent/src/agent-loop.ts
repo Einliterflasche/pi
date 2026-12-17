@@ -736,7 +736,13 @@ async function prepareToolCall(
 
 	try {
 		const control = parseToolControl(toolCall.arguments);
-		if (control.blocking === false) {
+		let blocking = control.blocking;
+		if (tool.allowBackground === false) {
+			if (blocking === false) {
+				throw new Error(`Tool "${tool.name}" cannot run as a background job`);
+			}
+			blocking = true;
+		} else if (blocking === false) {
 			if (!allowBackground) {
 				throw new Error("Background tool calls are not supported inside another tool");
 			}
@@ -760,7 +766,7 @@ async function prepareToolCall(
 					assistantMessage,
 					toolCall,
 					args: argsForExecution,
-					blocking: control.blocking,
+					blocking,
 					context: currentContext,
 				},
 				signal,
@@ -789,7 +795,7 @@ async function prepareToolCall(
 			toolCall,
 			tool,
 			args: stripBlockingParameter(argsForExecution),
-			blocking: control.blocking,
+			blocking,
 		};
 	} catch (error) {
 		return {
@@ -808,7 +814,10 @@ async function runPreparedToolCall(
 	signal: AbortSignal | undefined,
 	emit: AgentEventSink,
 ): Promise<FinalizedToolCallOutcome> {
-	const manager = config.jobManager && hasJobControlTools(currentContext.tools ?? []) ? config.jobManager : undefined;
+	const manager =
+		config.jobManager && prepared.tool.allowBackground !== false && hasJobControlTools(currentContext.tools ?? [])
+			? config.jobManager
+			: undefined;
 	if (!manager) {
 		const executed = await executePreparedToolCall(
 			prepared,

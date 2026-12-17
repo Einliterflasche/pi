@@ -63,6 +63,9 @@ import { stripFrontmatter } from "../utils/frontmatter.ts";
 import { processImage } from "../utils/image-process.ts";
 import { sleep } from "../utils/sleep.ts";
 import { normalizeToolResultImages } from "../utils/tool-result-images.ts";
+import { createAgentToolDefinitions } from "./agents/tools.ts";
+import { AgentTree, createAgentsApi } from "./agents/tree.ts";
+import type { AgentChildSessionFactory, AgentRunSettlement, AgentsApi } from "./agents/types.ts";
 import { formatNoApiKeyFoundMessage, formatNoModelSelectedMessage } from "./auth-guidance.ts";
 import { type BashResult, executeBashWithOperations } from "./bash-executor.ts";
 import { generateBugReportSummary } from "./bug-report.ts";
@@ -117,7 +120,7 @@ import {
 } from "./extensions/index.ts";
 import { type BeforeAgentStartTrigger, emitSessionShutdownEvent } from "./extensions/runner.ts";
 import { createToolNameMatcher, isMcpToolName } from "./mcp-servers.ts";
-import { type BashExecutionMessage, type CustomMessage, convertToLlm } from "./messages.ts";
+import { type AgentPeerMessage, type BashExecutionMessage, type CustomMessage, convertToLlm } from "./messages.ts";
 import { ModelRegistry } from "./model-registry.ts";
 import type { ModelRuntime } from "./model-runtime.ts";
 import { type NestedCallSummary, NestedToolCallRunner } from "./nested-tool-calls.ts";
@@ -317,6 +320,14 @@ export interface AgentSessionConfig {
 	sessionStartEvent?: SessionStartEvent;
 	/** Override the auto-background delay; 0 disables auto-detach. */
 	autoBackgroundAfterMs?: number;
+	/** Name of this agent in the tree. Root sessions default to "main". */
+	agentName?: string;
+	/** Name of the spawning agent, included in the child's system prompt identity. */
+	agentParentName?: string;
+	/** Shared tree for child sessions. Root sessions create their own. */
+	agentTree?: AgentTree;
+	/** Creates child AgentSessions for spawn_agent. */
+	createChildSession?: AgentChildSessionFactory;
 }
 
 export interface ExtensionBindings {
@@ -445,6 +456,11 @@ export class AgentSession {
 	private _unsubscribeAgent?: () => void;
 	private _unsubscribeJobs?: () => void;
 	private _eventListeners: AgentSessionEventListener[] = [];
+	private readonly _agentTree: AgentTree;
+	private _agentName: string;
+	private _agentParentName?: string;
+	private _activeAgentReporters = new Set<string>();
+	readonly agents: AgentsApi;
 	private _isAgentRunActive = false;
 	private _promptPreflightCount = 0;
 	private _agentRunAbortRequested = false;
@@ -489,6 +505,7 @@ export class AgentSession {
 	private readonly _entryIdsByMessage = new WeakMap<object, string>();
 	private readonly _boundaryDispatchedMessages = new WeakSet<object>();
 	private _lastAssistantMessage: AssistantMessage | undefined;
+	private _lastRunAssistantMessage: AssistantMessage | undefined;
 	private _lastActivityOutcome: AgentActivityOutcome = "completed";
 	private _isBeforeSettle = false;
 	private _abortDuringBeforeSettle = false;
@@ -562,6 +579,11 @@ export class AgentSession {
 		this._cwd = config.cwd;
 		this._modelRuntime = config.modelRuntime;
 		this._cacheWarmer = config.cacheWarmer;
+		this._agentName = config.agentName ?? "main";
+		this._agentParentName = config.agentParentName;
+		this._agentTree = config.agentTree ?? new AgentTree(config.createChildSession);
+		if (!config.agentTree) this._agentTree.registerRoot(this, this._agentName);
+		this.agents = createAgentsApi(this, this._agentTree);
 		if (this._cacheWarmer) {
 			this._cacheWarmer.onWarmed = (entry) => this._emit({ type: "entry_appended", entry });
 		}
@@ -601,6 +623,16 @@ export class AgentSession {
 
 	get modelRuntime(): ModelRuntime {
 		return this._modelRuntime;
+	}
+
+	/** Agent name in the session's agent tree. */
+	get agentName(): string {
+		return this._agentName;
+	}
+
+	/** Whether the run has settled internally and is still emitting `agent_settled`. */
+	get isSettling(): boolean {
+		return this._isEmittingAgentSettled;
 	}
 
 	private async _getRequiredRequestAuth(
@@ -1252,10 +1284,12 @@ export class AgentSession {
 				for (const action of deferred) await action();
 			} finally {
 				this._resolveIdleWaitIfIdle();
+				this._agentTree.notifySessionSettled(this);
 			}
 			return;
 		}
 		this._resolveIdleWaitIfIdle();
+		this._agentTree.notifySessionSettled(this);
 	}
 
 	/** Internal handler for agent events - shared by subscribe and reconnect */
@@ -1334,9 +1368,10 @@ export class AgentSession {
 				event.message.role === "system" ||
 				event.message.role === "user" ||
 				event.message.role === "assistant" ||
-				event.message.role === "toolResult"
+				event.message.role === "toolResult" ||
+				event.message.role === "agent"
 			) {
-				// Regular LLM message - persist as SessionMessageEntry
+				// Regular LLM message or inter-agent message - persist as SessionMessageEntry
 				entryId = this.sessionManager.appendMessage(event.message);
 			}
 			if (entryId) this._entryIdsByMessage.set(event.message, entryId);
@@ -1345,6 +1380,8 @@ export class AgentSession {
 			if (event.message.role === "assistant") {
 				const assistantMsg = event.message as AssistantMessage;
 				this._lastAssistantMessage = assistantMsg;
+				this._lastRunAssistantMessage = assistantMsg;
+				this._agentTree.recordUsage(this, assistantMsg.usage, assistantMsg.provider, assistantMsg.model);
 				if (assistantMsg.stopReason !== "error" && assistantMsg.stopReason !== "length") {
 					this._overflowRecoveryAttempted = false;
 				}
@@ -1387,14 +1424,13 @@ export class AgentSession {
 			}
 			if (event.result.usage) {
 				const model = this.model;
-				const entry = this.sessionManager.appendUsage(
+				this.appendUsageEntry(
 					"tool_job",
 					model?.provider ?? "unknown",
 					model?.id ?? "unknown",
 					event.result.usage,
 					`job ${event.job.id} (${event.job.toolName})`,
 				);
-				this._emit({ type: "entry_appended", entry });
 			}
 			this._agentTree.notifyJob(this, event);
 			// An idle delivery starts a run. Job finalization must not wait for that run.
@@ -1574,7 +1610,8 @@ export class AgentSession {
 					(replacement.role === "user" ||
 						replacement.role === "assistant" ||
 						replacement.role === "toolResult" ||
-						replacement.role === "custom") &&
+						replacement.role === "custom" ||
+						replacement.role === "agent") &&
 					replacement.content == null
 						? ({ ...replacement, content: [] } as AgentMessage)
 						: replacement;
@@ -1640,6 +1677,7 @@ export class AgentSession {
 	 * Call this when completely done with the session.
 	 */
 	dispose(): void {
+		this._agentTree.onSessionDisposed(this);
 		try {
 			this.abortRetry();
 			this.abortCompaction();
@@ -2001,6 +2039,7 @@ export class AgentSession {
 		const loadedSkills = this._resourceLoader.getSkills().skills;
 		const loadedContextFiles = this._resourceLoader.getAgentsFiles().agentsFiles;
 
+		const agentSection = this._buildAgentSection();
 		this._baseSystemPromptOptions = normalizeBuildSystemPromptOptions({
 			cwd: this._cwd,
 			skills: loadedSkills,
@@ -2012,7 +2051,20 @@ export class AgentSession {
 			model: this._promptModel(),
 			toolSnippets,
 			toolGuidelines: Object.fromEntries(this._toolPromptGuidelines),
+			sections: { agent: agentSection },
 		});
+	}
+
+	private _buildAgentSection(): string {
+		const parent = this._agentParentName ? `, spawned by agent "${this._agentParentName}"` : " (the root agent)";
+		return `You are agent "${this._agentName}"${parent}. Use list_agents to see live agents and their session files, spawn_agent to start another, send_message to message one ("parent" targets your spawner), await_agent to wait for one, stop_agent to stop one, and wait_for_input to block until a message, job completion, or notification wakes you.`;
+	}
+
+	/** Update the child's identity once the agent tree has registered its name. */
+	setAgentIdentity(name: string, parentName?: string): void {
+		this._agentName = name;
+		this._agentParentName = parentName;
+		this._rebuildSystemPrompt(this.getActiveToolNames());
 	}
 
 	/**
@@ -2149,17 +2201,31 @@ export class AgentSession {
 	 * starting another, and an abort requested meanwhile aborts the run as soon as it exists.
 	 * @param onStarted Called once the run's messages are prepared, before the first request.
 	 */
-	private async _startRun(trigger: BeforeAgentStartTrigger, onStarted?: () => void): Promise<void> {
+	private async _startRun(
+		trigger: BeforeAgentStartTrigger,
+		onStarted?: () => void,
+		initialReporters: readonly string[] = [],
+	): Promise<void> {
 		this._isAgentRunActive = true;
 		this._agentRunAbortRequested = false;
+		this._lastRunAssistantMessage = undefined;
+		this._activeAgentReporters = new Set(initialReporters);
+		this._agentTree.onRunStarted(this);
 		let messages: AgentMessage[];
 		try {
 			messages = await this._prepareRun(trigger);
 		} catch (error) {
 			this._isAgentRunActive = false;
+			const reporters = [...this._activeAgentReporters];
+			this._activeAgentReporters.clear();
 			this._flushPendingBashMessages();
 			this._flushPendingCustomMessages();
 			this._resolveIdleWaitIfIdle();
+			this._agentTree.onRunSettled(this, {
+				outcome: "error",
+				error: error instanceof Error ? error.message : String(error),
+				reporters,
+			});
 			throw error;
 		}
 		// Messages held while the run was starting go before its starting messages, as they would
@@ -2192,8 +2258,25 @@ export class AgentSession {
 			this._runSystemPromptOptions = undefined;
 			this._flushPendingBashMessages();
 			this._flushPendingCustomMessages();
+			const settlement = this._buildRunSettlement();
+			const reporters = [...this._activeAgentReporters];
+			this._activeAgentReporters.clear();
+			this._lastRunAssistantMessage = undefined;
+			this._agentTree.onRunSettled(this, { ...settlement, reporters });
 			await this._emitAgentSettled();
 		}
+	}
+
+	private _buildRunSettlement(): Omit<AgentRunSettlement, "reporters"> {
+		const last = this._lastRunAssistantMessage;
+		if (this._agentRunAbortRequested || last?.stopReason === "aborted") return { outcome: "aborted" };
+		if (last?.stopReason === "error") {
+			return { outcome: "error", error: last.errorMessage ?? "Unknown error" };
+		}
+		if (!last) return { outcome: "error", error: "Agent ended without a response" };
+		const content = last.content.filter((block): block is TextContent => block.type === "text");
+		const text = content.map((block) => block.text).join("");
+		return { outcome: "completed", content, text };
 	}
 
 	/**
@@ -2221,7 +2304,9 @@ export class AgentSession {
 		if (!handlerEditedTools) result.systemPromptOptions.selectedTools = this.getActiveToolNames();
 
 		const messages: AgentMessage[] = [];
-		if (trigger.messageType === "custom") {
+		if (trigger.messageType === "agent") {
+			messages.push(trigger.message);
+		} else if (trigger.messageType === "custom") {
 			messages.push(trigger.message);
 		} else {
 			// Normalize images after before_agent_start so extension-driven model selection
@@ -2797,6 +2882,144 @@ export class AgentSession {
 	}
 
 	/**
+	 * Deliver an inter-agent message to this session. Busy sessions inject it as steering into the
+	 * current run; idle sessions start a run. When `requesterId` and `report` are set, the final
+	 * message or error is reported to that requester when the run settles.
+	 */
+	async receiveAgentMessage(
+		message: AgentPeerMessage,
+		options: { requesterId?: string; report?: boolean } = {},
+	): Promise<"started" | "queued"> {
+		if (this._isEmittingAgentSettled) {
+			return await new Promise<"started" | "queued">((resolve, reject) => {
+				this._deferredSettledActions.push(async () => {
+					try {
+						resolve(await this.receiveAgentMessage(message, options));
+					} catch (error) {
+						reject(error);
+					}
+				});
+			});
+		}
+		if (this._compactionAbortController !== undefined || this._branchSummaryAbortController !== undefined) {
+			throw new Error(
+				"Cannot deliver an agent message while compaction is in progress. Wait for it to finish and retry.",
+			);
+		}
+		const reporterId = options.report && options.requesterId ? options.requesterId : undefined;
+		if (this.isStreaming) {
+			if (reporterId) this._activeAgentReporters.add(reporterId);
+			this.agent.steer(message);
+			return "queued";
+		}
+
+		this._promptPreflightCount++;
+		try {
+			await this._validateModelAndAuth();
+		} finally {
+			this._promptPreflightCount--;
+		}
+		if (this._isEmittingAgentSettled) {
+			return await this.receiveAgentMessage(message, options);
+		}
+		if (this.isStreaming) {
+			if (reporterId) this._activeAgentReporters.add(reporterId);
+			this.agent.steer(message);
+			return "queued";
+		}
+
+		const reporters = reporterId ? [reporterId] : [];
+		let started = false;
+		let resolveStarted!: (value: "started") => void;
+		let rejectStarted!: (error: unknown) => void;
+		const startedPromise = new Promise<"started">((resolve, reject) => {
+			resolveStarted = resolve;
+			rejectStarted = reject;
+		});
+		const run = this._startRun(
+			{ messageType: "agent", message },
+			() => {
+				started = true;
+				resolveStarted("started");
+			},
+			reporters,
+		);
+		void run.catch((error: unknown) => {
+			if (!started) rejectStarted(error);
+			else this.reportAgentRunError(error, "agent_message");
+		});
+		return await startedPromise;
+	}
+
+	/** Append a usage entry and emit it. Descendant usage is mirrored to the root by the agent tree. */
+	appendUsageEntry(kind: string, provider: string, model: string, usage: Usage, note?: string): void {
+		const entry = this.sessionManager.appendUsage(kind, provider, model, usage, note);
+		this._emit({ type: "entry_appended", entry });
+		this._agentTree.recordUsage(this, usage, provider, model);
+	}
+
+	/** Report a run failure through the extension error listener, if any. */
+	reportAgentRunError(error: unknown, event: string): void {
+		this._extensionRunner.emitError({
+			extensionPath: "<agents>",
+			event,
+			error: error instanceof Error ? error.message : String(error),
+			stack: error instanceof Error ? error.stack : undefined,
+		});
+	}
+
+	/**
+	 * Leaf ID for a forked child: the entry before the assistant turn that issued `toolCallId`,
+	 * or the current leaf when spawning outside a tool call.
+	 */
+	getForkBoundaryLeaf(toolCallId?: string): string | null {
+		const branch = this.sessionManager.getBranch();
+		if (toolCallId) {
+			const assistant = this._assistantByToolCallId.get(toolCallId);
+			if (assistant) {
+				for (let index = branch.length - 1; index >= 0; index--) {
+					const entry = branch[index];
+					if (entry.type === "message" && entry.message === assistant) return entry.parentId;
+				}
+			}
+			for (let index = branch.length - 1; index >= 0; index--) {
+				const entry = branch[index];
+				if (entry.type !== "message" || entry.message.role !== "assistant") continue;
+				const matches = entry.message.content.some(
+					(block) =>
+						block.type === "toolCall" && (block.id === toolCallId || toolCallId.startsWith(`${block.id}/`)),
+				);
+				if (matches) return entry.parentId;
+			}
+		}
+		return this.sessionManager.getLeafId();
+	}
+
+	/** Let the host attach to a live chat without exposing mutable sessions through the extension API. */
+	getAgentSession(sessionId: string): AgentSession | undefined {
+		return this._agentTree.getLiveSession(sessionId);
+	}
+
+	/** Bind a spawned child's extensions using the parent host's mode, UI, and error wiring. */
+	async bindChildSession(child: AgentSession): Promise<void> {
+		if (!this._extensionsBound) return;
+		await child.bindExtensions({
+			mode: this._extensionMode,
+			...(this._extensionUIContext ? { uiContext: this._extensionUIContext } : {}),
+			...(this._extensionErrorListener ? { onError: this._extensionErrorListener } : {}),
+			...(this._extensionShutdownHandler ? { shutdownHandler: this._extensionShutdownHandler } : {}),
+			abortHandler: () => {
+				void child.abort();
+			},
+		});
+	}
+
+	/** Stop and dispose every descendant agent before root session replacement, reload, or exit. */
+	async disposeChildAgents(): Promise<void> {
+		await this._agentTree.disposeAllAgents();
+	}
+
+	/**
 	 * Clear all queued messages and return them.
 	 * Useful for restoring to editor when user aborts.
 	 * @returns Object with steering and followUp arrays
@@ -3239,6 +3462,7 @@ export class AgentSession {
 			}
 
 			this.sessionManager.appendCompaction(summary, firstKeptEntryId, tokensBefore, details, fromExtension, usage);
+			if (usage) this._agentTree.recordUsage(this, usage, model.provider, model.id);
 			const newEntries = this.sessionManager.getEntries();
 			this._refreshFinalizedContext();
 			const estimatedTokensAfter = estimateMessagesTokens(this.sessionManager.buildSessionProjection().messages);
@@ -3565,6 +3789,7 @@ export class AgentSession {
 			abortController.signal.throwIfAborted();
 
 			this.sessionManager.appendCompaction(summary, firstKeptEntryId, tokensBefore, details, fromExtension, usage);
+			if (usage) this._agentTree.recordUsage(this, usage, model.provider, model.id);
 			const newEntries = this.sessionManager.getEntries();
 			this._refreshFinalizedContext();
 			const estimatedTokensAfter = estimateMessagesTokens(this.sessionManager.buildSessionProjection().messages);
@@ -3802,9 +4027,12 @@ export class AgentSession {
 					}
 				},
 				appendUsage: ({ kind, provider, model, usage, note }) => {
-					const entry = this.sessionManager.appendUsage(kind, provider, model, usage, note);
-					this._emit({ type: "entry_appended", entry });
+					this.appendUsageEntry(kind, provider, model, usage, note);
 				},
+				notify: (kind, data) => {
+					this._agentTree.notify(this, kind, data);
+				},
+				getAgents: () => this.agents,
 				setSessionName: (name) => {
 					this.setSessionName(name);
 				},
@@ -3863,6 +4091,7 @@ export class AgentSession {
 				getCallableTools: () => this._getCallableTools(),
 				getJobs: () => this.agent.jobs,
 				getJobContext: (toolCallId) => this.agent.jobs.getJobContext(toolCallId),
+				getAgents: () => this.agents,
 			},
 			{
 				registerProvider: (name, config) => {
@@ -4015,10 +4244,13 @@ export class AgentSession {
 						createToolDefinitionFromAgentTool(tool),
 					]),
 				)
-			: createAllToolDefinitions(this._cwd, {
-					read: { autoResizeImages },
-					bash: { commandPrefix: shellCommandPrefix, shellPath },
-				});
+			: {
+					...createAllToolDefinitions(this._cwd, {
+						read: { autoResizeImages },
+						bash: { commandPrefix: shellCommandPrefix, shellPath },
+					}),
+					...createAgentToolDefinitions(this, this._agentTree),
+				};
 
 		this._baseToolDefinitions = new Map(
 			Object.entries(baseToolDefinitions).map(([name, tool]) => [name, tool as ToolDefinition]),
@@ -4046,7 +4278,7 @@ export class AgentSession {
 
 		const defaultActiveToolNames = this._baseToolsOverride
 			? Object.keys(this._baseToolsOverride)
-			: ["read", "bash", "edit", "write", "await_job", "abort_job", "list_jobs"];
+			: [...DEFAULT_TOOL_NAMES];
 		const baseActiveToolNames = options.activeToolNames ?? defaultActiveToolNames;
 		this._refreshToolRegistry({
 			activeToolNames: baseActiveToolNames,
@@ -4062,6 +4294,7 @@ export class AgentSession {
 			throw new Error("Wait for compaction to finish before reloading.");
 		}
 
+		await this._agentTree.disposeDescendantsOf(this);
 		// Cancel in-memory jobs before extension contexts are invalidated; late hooks must not run.
 		this.agent.jobs.reset();
 		this._nestedSummaries.clear();
@@ -4505,6 +4738,9 @@ export class AgentSession {
 					fromExtension,
 					summaryUsage,
 				);
+				if (summaryUsage && this.model) {
+					this._agentTree.recordUsage(this, summaryUsage, this.model.provider, this.model.id);
+				}
 				summaryEntry = this.sessionManager.getEntry(summaryId) as BranchSummaryEntry;
 
 				// Attach label to the summary entry

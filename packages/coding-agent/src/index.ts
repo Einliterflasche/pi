@@ -23,6 +23,25 @@ export {
 	parseSkillBlock,
 	type SessionStats,
 } from "./core/agent-session.ts";
+export type { AgentTree } from "./core/agents/tree.ts";
+export type {
+	AgentAwaitOptions,
+	AgentChildSessionFactory,
+	AgentChildSessionOptions,
+	AgentInfo,
+	AgentOutcome,
+	AgentRef,
+	AgentResult,
+	AgentSendDisposition,
+	AgentSendResult,
+	AgentStatus,
+	AgentStopResult,
+	AgentsApi,
+	AgentTranscript,
+	AgentTreeEvent,
+	AgentWake,
+	SpawnAgentOptions,
+} from "./core/agents/types.ts";
 export { readStoredCredential } from "./core/auth-storage.ts";
 export type { CacheWarmingDecision, CacheWarmingStatus } from "./core/cache-warmer.ts";
 // Compaction
@@ -228,7 +247,7 @@ export {
 // Footer data provider (git branch + extension statuses - data not otherwise available to extensions)
 export type { ReadonlyFooterDataProvider } from "./core/footer-data-provider.ts";
 export type { RegisteredMcpServer } from "./core/mcp-servers.ts";
-export { convertToLlm } from "./core/messages.ts";
+export { type AgentPeerMessage, convertToLlm, formatAgentMessageHeader } from "./core/messages.ts";
 export { ModelRegistry } from "./core/model-registry.ts";
 export {
 	type ModelScopeDiagnostic,

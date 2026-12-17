@@ -122,6 +122,8 @@ export interface RegisterFauxProviderOptions {
 	api?: string;
 	provider?: string;
 	models?: FauxModelDefinition[];
+	/** Dynamic response handler. When set, it runs instead of the FIFO response queue. */
+	responder?: FauxResponseFactory;
 	deferred?: {
 		/** Number of fetches that return the original handle before the scripted response becomes ready. */
 		pendingFetches?: number;
@@ -142,6 +144,7 @@ export interface FauxProviderRegistration {
 	state: FauxProviderState;
 	setResponses: (responses: FauxResponseStep[]) => void;
 	appendResponses: (responses: FauxResponseStep[]) => void;
+	setResponder: (responder: FauxResponseFactory | undefined) => void;
 	getPendingResponseCount: () => number;
 	unregister: () => void;
 }
@@ -155,6 +158,7 @@ export interface FauxProviderHandle {
 	state: FauxProviderState;
 	setResponses: (responses: FauxResponseStep[]) => void;
 	appendResponses: (responses: FauxResponseStep[]) => void;
+	setResponder: (responder: FauxResponseFactory | undefined) => void;
 	getPendingResponseCount: () => number;
 }
 
@@ -467,6 +471,7 @@ export function createFauxCore(options: RegisterFauxProviderOptions) {
 	);
 	const maxTokenSize = Math.max(minTokenSize, options.tokenSize?.max ?? DEFAULT_MAX_TOKEN_SIZE);
 	let pendingResponses: FauxResponseStep[] = [];
+	let responder = options.responder;
 	const tokensPerSecond = options.tokensPerSecond;
 	const state: FauxProviderState = { callCount: 0, deferredFetchCount: 0, cancelledDeferred: [] };
 	const promptCache = new Map<string, readonly string[]>();
@@ -530,7 +535,7 @@ export function createFauxCore(options: RegisterFauxProviderOptions) {
 
 	const stream: StreamFunction<string, SimpleStreamOptions> = (requestModel, context, streamOptions) => {
 		const outer = createAssistantMessageEventStream();
-		const step = pendingResponses.shift();
+		const step: FauxResponseStep | undefined = responder ?? pendingResponses.shift();
 		state.callCount++;
 
 		queueMicrotask(async () => {
@@ -694,6 +699,9 @@ export function createFauxCore(options: RegisterFauxProviderOptions) {
 		appendResponses(responses: FauxResponseStep[]) {
 			pendingResponses.push(...responses);
 		},
+		setResponder(nextResponder: FauxResponseFactory | undefined) {
+			responder = nextResponder;
+		},
 		getPendingResponseCount() {
 			return pendingResponses.length;
 		},
@@ -731,6 +739,7 @@ export function fauxProvider(options: RegisterFauxProviderOptions = {}): FauxPro
 		state: core.state,
 		setResponses: core.setResponses,
 		appendResponses: core.appendResponses,
+		setResponder: core.setResponder,
 		getPendingResponseCount: core.getPendingResponseCount,
 	};
 }

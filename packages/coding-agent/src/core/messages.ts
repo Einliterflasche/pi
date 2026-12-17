@@ -68,6 +68,17 @@ export interface CompactionSummaryMessage {
 	timestamp: number;
 }
 
+/** A message another agent sent to this agent, or a final report from a finished agent. */
+export interface AgentPeerMessage {
+	role: "agent";
+	from: {
+		name: string;
+		sessionId?: string;
+	};
+	content: string | (TextContent | ImageContent)[];
+	timestamp: number;
+}
+
 // Extend CustomAgentMessages via declaration merging
 declare module "@earendil-works/pi-agent-core" {
 	interface CustomAgentMessages {
@@ -75,6 +86,7 @@ declare module "@earendil-works/pi-agent-core" {
 		custom: CustomMessage;
 		branchSummary: BranchSummaryMessage;
 		compactionSummary: CompactionSummaryMessage;
+		agent: AgentPeerMessage;
 	}
 }
 
@@ -126,6 +138,12 @@ export function createCompactionSummaryMessage(
 		tokensBefore,
 		timestamp: new Date(timestamp).getTime(),
 	};
+}
+
+/** Header rendered into model-facing user messages for an inter-agent message. */
+export function formatAgentMessageHeader(from: AgentPeerMessage["from"]): string {
+	const session = from.sessionId ? ` (session ${from.sessionId})` : "";
+	return `[message from agent ${from.name}${session}]`;
 }
 
 /** Convert CustomMessageEntry to AgentMessage format */
@@ -190,6 +208,32 @@ export function convertToLlm(messages: AgentMessage[]): Message[] {
 						],
 						timestamp: m.timestamp,
 					};
+				case "agent": {
+					const header = formatAgentMessageHeader(m.from);
+					if (typeof m.content === "string") {
+						return {
+							role: "user",
+							content: [{ type: "text" as const, text: m.content ? `${header}\n${m.content}` : header }],
+							timestamp: m.timestamp,
+						};
+					}
+					const [first, ...rest] = m.content;
+					if (first?.type === "text") {
+						return {
+							role: "user",
+							content: [
+								{ type: "text" as const, text: first.text ? `${header}\n${first.text}` : header },
+								...rest,
+							],
+							timestamp: m.timestamp,
+						};
+					}
+					return {
+						role: "user",
+						content: [{ type: "text" as const, text: header }, ...m.content],
+						timestamp: m.timestamp,
+					};
+				}
 				case "system":
 				case "user":
 				case "assistant":

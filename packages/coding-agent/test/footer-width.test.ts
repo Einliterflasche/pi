@@ -18,6 +18,7 @@ type AssistantUsage = {
 function createSession(options: {
 	sessionName: string;
 	modelId?: string;
+	withChild?: boolean;
 	provider?: string;
 	reasoning?: boolean;
 	thinkingLevel?: string;
@@ -86,6 +87,16 @@ function createSession(options: {
 			getCwd: () => "/tmp/project",
 		},
 		getContextUsage: () => ({ contextWindow: 200_000, percent: 12.3 }),
+		agentName: "main",
+		agents: {
+			list: () =>
+				options.withChild
+					? [
+							{ isRoot: true, status: "running" },
+							{ isRoot: false, status: "idle" },
+						]
+					: [],
+		},
 		routedModel: options.routedModel,
 		modelRuntime: {
 			isUsingSubscription: () => options.usingSubscription ?? false,
@@ -151,6 +162,28 @@ describe("FooterComponent width handling", () => {
 		footer.jobCount = 0;
 		footer.handleInput("\r");
 		expect(events).toEqual(["open", "back", "back", "x", "\r"]);
+	});
+
+	it("switches between footer widgets and keeps agents reachable after the last job finishes", () => {
+		const footer = new FooterComponent(createSession({ sessionName: "", withChild: true }), createFooterData(1));
+		footer.jobCount = 2;
+		footer.focused = true;
+		const events: string[] = [];
+		footer.onOpenAgents = () => events.push("agents");
+		footer.onOpenJobs = () => events.push("jobs");
+		expect(stripAnsi(footer.render(70)[0])).toContain("› main · 1 agent • 2 background jobs");
+		footer.handleInput("\r");
+		footer.handleInput("\x1b[C");
+		expect(stripAnsi(footer.render(70)[0])).toContain("main · 1 agent › 2 background jobs");
+		for (let width = 1; width <= 70; width++)
+			expect(visibleWidth(footer.render(width)[0])).toBeLessThanOrEqual(width);
+		footer.handleInput("\r");
+		footer.handleInput("\x1b[D");
+		footer.handleInput("\r");
+		footer.handleInput("\x1b[C");
+		footer.jobCount = 0;
+		footer.handleInput("\r");
+		expect(events).toEqual(["agents", "jobs", "agents", "agents"]);
 	});
 
 	it("keeps all lines within width for wide session names", () => {

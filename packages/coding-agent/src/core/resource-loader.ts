@@ -192,6 +192,12 @@ export interface ResourceLoader {
 	getAppendSystemPromptSources(): Array<{ path: string }>;
 	extendResources(paths: ResourceExtensionPaths): void;
 	reload(options?: ResourceLoaderReloadOptions): Promise<void>;
+	/** Clone this loader for a child agent with its own extension runtime. */
+	createChild?(options: {
+		cwd: string;
+		settingsManager: SettingsManager;
+		systemPrompt?: string;
+	}): Promise<ResourceLoader>;
 }
 
 function resolvePromptInput(input: string | undefined, description: string): string | undefined {
@@ -357,6 +363,7 @@ export class DefaultResourceLoader implements ResourceLoader {
 	private agentDir: string;
 	private settingsManager: SettingsManager;
 	private eventBus: EventBus;
+	private readonly sourceOptions: DefaultResourceLoaderOptions;
 	private packageManager: DefaultPackageManager;
 	private additionalExtensionPaths: string[];
 	private additionalSkillPaths: string[];
@@ -413,6 +420,7 @@ export class DefaultResourceLoader implements ResourceLoader {
 	private loaded: boolean;
 
 	constructor(options: DefaultResourceLoaderOptions) {
+		this.sourceOptions = { ...options };
 		this.cwd = resolvePath(options.cwd);
 		this.agentDir = resolvePath(options.agentDir);
 		this.settingsManager = options.settingsManager ?? SettingsManager.create(this.cwd, this.agentDir);
@@ -470,6 +478,22 @@ export class DefaultResourceLoader implements ResourceLoader {
 
 	getExtensions(): LoadExtensionsResult {
 		return this.extensionsResult;
+	}
+
+	async createChild(options: {
+		cwd: string;
+		settingsManager: SettingsManager;
+		systemPrompt?: string;
+	}): Promise<ResourceLoader> {
+		const loader = new DefaultResourceLoader({
+			...this.sourceOptions,
+			cwd: options.cwd,
+			agentDir: this.agentDir,
+			settingsManager: options.settingsManager,
+			...(options.systemPrompt !== undefined ? { systemPrompt: options.systemPrompt } : {}),
+		});
+		await loader.reload();
+		return loader;
 	}
 
 	getSkills(): { skills: Skill[]; diagnostics: ResourceDiagnostic[] } {

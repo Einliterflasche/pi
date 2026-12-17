@@ -6,6 +6,8 @@ import { getAgentDir } from "../config.ts";
 import { createLocalJobFileStore } from "../utils/job-files.ts";
 import { resolvePath } from "../utils/paths.ts";
 import { AgentSession, markRuntimeStreamFunction } from "./agent-session.ts";
+import type { AgentTree } from "./agents/tree.ts";
+import type { AgentChildSessionFactory } from "./agents/types.ts";
 import { formatNoModelsAvailableMessage } from "./auth-guidance.ts";
 import { handleBillingResponse } from "./billing.ts";
 import { CacheWarmer } from "./cache-warmer.ts";
@@ -107,6 +109,14 @@ export interface CreateAgentSessionOptions {
 	sessionStartEvent?: SessionStartEvent;
 	/** Override the auto-background delay in milliseconds. Defaults to the setting, else 10_000; 0 disables. */
 	autoBackgroundAfterMs?: number;
+	/** Custom factory for child sessions created by spawn_agent. Defaults to cloning the resource loader and settings. */
+	createChildSession?: AgentChildSessionFactory;
+	/** Shared agent tree for child sessions; set by the default child-session factory. */
+	agentTree?: AgentTree;
+	/** Agent name in the tree. Root sessions default to "main". */
+	agentName?: string;
+	/** Parent agent name for a spawned child's system prompt identity. */
+	agentParentName?: string;
 }
 
 /** Result from createAgentSession */
@@ -450,6 +460,37 @@ export async function createAgentSession(options: CreateAgentSessionOptions = {}
 		sessionManager.appendThinkingLevelChange(thinkingLevel);
 	}
 
+	const childSessionFactory: AgentChildSessionFactory = async (request) => {
+		if (options.createChildSession) return options.createChildSession(request);
+		const childLoader = request.parent.resourceLoader.createChild
+			? await request.parent.resourceLoader.createChild({
+					cwd: request.cwd,
+					settingsManager: request.settingsManager,
+					...(request.systemPrompt !== undefined ? { systemPrompt: request.systemPrompt } : {}),
+				})
+			: undefined;
+		if (!childLoader) {
+			throw new Error(
+				"The parent resource loader cannot create a child loader. Provide createChildSession in createAgentSession options.",
+			);
+		}
+		const created = await createAgentSession({
+			cwd: request.cwd,
+			agentDir,
+			modelRuntime,
+			settingsManager: request.settingsManager,
+			resourceLoader: childLoader,
+			sessionManager: request.sessionManager,
+			model: request.model,
+			thinkingLevel: request.thinkingLevel,
+			tools: request.tools ?? [],
+			agentTree: request.tree,
+			agentName: request.name,
+			agentParentName: request.parent.agentName,
+		});
+		return created.session;
+	};
+
 	const session = new AgentSession({
 		agent,
 		sessionManager,
@@ -467,6 +508,10 @@ export async function createAgentSession(options: CreateAgentSessionOptions = {}
 		excludedToolNames,
 		extensionRunnerRef,
 		sessionStartEvent: options.sessionStartEvent,
+		createChildSession: childSessionFactory,
+		...(options.agentTree ? { agentTree: options.agentTree } : {}),
+		...(options.agentName !== undefined ? { agentName: options.agentName } : {}),
+		...(options.agentParentName !== undefined ? { agentParentName: options.agentParentName } : {}),
 	});
 
 	const extensionsResult = resourceLoader.getExtensions();

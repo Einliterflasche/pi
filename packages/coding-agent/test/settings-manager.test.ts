@@ -736,6 +736,12 @@ describe("SettingsManager", () => {
 				"await_job",
 				"abort_job",
 				"list_jobs",
+				"spawn_agent",
+				"send_message",
+				"await_agent",
+				"list_agents",
+				"stop_agent",
+				"wait_for_input",
 				"codemode",
 			]);
 			expect(SettingsManager.inMemory({ defaultTools: ["read", "+grep", "+read"] }).getDefaultTools()).toEqual([
@@ -772,6 +778,12 @@ describe("SettingsManager", () => {
 				"await_job",
 				"abort_job",
 				"list_jobs",
+				"spawn_agent",
+				"send_message",
+				"await_agent",
+				"list_agents",
+				"stop_agent",
+				"wait_for_input",
 				"codemode",
 			]);
 		});

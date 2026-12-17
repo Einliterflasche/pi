@@ -809,6 +809,10 @@ class TreeList implements Component {
 					} else {
 						result = theme.fg("muted", `[${toolMsg.toolName ?? "tool"}]`);
 					}
+				} else if (role === "agent") {
+					const agentMsg = msg as { from?: { name?: string }; content?: unknown };
+					const content = normalize(this.extractContent(agentMsg.content));
+					result = theme.fg("customMessageLabel", `agent ${agentMsg.from?.name ?? "unknown"}: `) + content;
 				} else if (role === "bashExecution") {
 					const bashMsg = msg as { command?: string };
 					result = theme.fg("dim", `[bash]: ${normalize(bashMsg.command ?? "")}`);

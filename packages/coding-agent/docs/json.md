@@ -47,6 +47,18 @@ A basic run produces records like these:
 
 `agent_end` closes one low-level agent run. Automatic retry, overflow recovery, compaction retry, steering, or follow-up work can still continue. `agent_settled` means Pi has no remaining automatic work for that session-level run.
 
+## Agent tree events
+
+Agents add typed records alongside the root session events. `agent_update` carries an `AgentInfo` snapshot on spawn or status change; `agent_stopped` carries the final snapshot and `recursive`; `agent_message` reports an `agent` message delivery with `kind` (`message`, `report`, or `user`), `from`, `to`, `content`, and `report`; `agent_wake` reports a `wait_for_input` wake payload; and `agent_event` wraps one child session event, tagged by `{ name, sessionId }`. Root session events remain unwrapped.
+
+```json
+{"type":"agent_update","agent":{"name":"scout","parentName":"main","isRoot":false,"isCaller":false,"status":"running","sessionId":"uuid","sessionFile":"/abs/session.jsonl","model":"provider/model","cwd":"/project","createdAt":1733234400000}}
+{"type":"agent_message","kind":"report","from":{"name":"scout","sessionId":"uuid"},"to":{"name":"main","sessionId":"root-uuid"},"content":[{"type":"text","text":"child done"}],"report":false}
+{"type":"agent_event","agent":{"name":"scout","sessionId":"uuid"},"event":{"type":"message_update","usage":{},"assistantMessageEvent":{"type":"text_delta","contentIndex":0,"delta":"child "}}}
+```
+
+Agent messages in a transcript are ordinary `message_end` records with `role: "agent"` and `from: { name, sessionId }`. JSON mode waits for all agents and pending reports before exiting.
+
 ## Agent and turn events
 
 | Event | Fields | Meaning |

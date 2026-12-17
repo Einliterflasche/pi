@@ -32,6 +32,7 @@ import { StringDecoder } from "string_decoder";
 import { APP_NAME, getAgentDir as getDefaultAgentDir, getSessionsDir } from "../config.ts";
 import { normalizePath, pathsEqual, resolvePath } from "../utils/paths.ts";
 import {
+	type AgentPeerMessage,
 	type BashExecutionMessage,
 	type CustomMessage,
 	createBranchSummaryMessage,
@@ -169,7 +170,8 @@ export type ContextEditableContent =
 	| UserMessage["content"]
 	| AssistantMessage["content"]
 	| ToolResultMessage["content"]
-	| CustomMessage["content"];
+	| CustomMessage["content"]
+	| AgentPeerMessage["content"];
 
 /** Append-only change to one earlier entry's contribution to model context. */
 export interface ContextEditEntry extends SessionEntryBase {
@@ -443,7 +445,10 @@ export function sessionEntryToContextMessages(entry: SessionEntry): AgentMessage
 		// hand-edited files can contain messages with null/missing content.
 		if (message.role === "system" && message.content == null) return [{ ...message, content: "" }];
 		if (
-			(message.role === "user" || message.role === "assistant" || message.role === "toolResult") &&
+			(message.role === "user" ||
+				message.role === "assistant" ||
+				message.role === "toolResult" ||
+				message.role === "agent") &&
 			message.content == null
 		) {
 			return [{ ...message, content: [] }];
@@ -530,7 +535,8 @@ export function projectContextEntry(entry: SessionEntry, edit: ContextEditEntry 
 			message.role !== "user" &&
 			message.role !== "assistant" &&
 			message.role !== "toolResult" &&
-			message.role !== "custom"
+			message.role !== "custom" &&
+			message.role !== "agent"
 		) {
 			return message;
 		}
@@ -1244,7 +1250,7 @@ export class SessionManager {
 	 * so it is easier to find them.
 	 * These need to be appended via appendCompaction() and appendBranchSummary() methods.
 	 */
-	appendMessage(message: Message | CustomMessage | BashExecutionMessage): string {
+	appendMessage(message: Message | CustomMessage | BashExecutionMessage | AgentPeerMessage): string {
 		const entry: SessionMessageEntry = {
 			type: "message",
 			id: generateId(this.byId),
@@ -1426,7 +1432,8 @@ export class SessionManager {
 			(target.type === "message" &&
 				(target.message.role === "user" ||
 					target.message.role === "assistant" ||
-					target.message.role === "toolResult"));
+					target.message.role === "toolResult" ||
+					target.message.role === "agent"));
 		if (!editable) throw new Error(`Entry ${targetId} does not contribute editable model content`);
 		const targetRole = target.type === "message" ? target.message.role : "custom";
 		const normalizedReplacement =
@@ -1846,6 +1853,51 @@ export class SessionManager {
 			return new SessionManager(cwd, sessionDir, mostRecent, true);
 		}
 		return new SessionManager(cwd, sessionDir, undefined, true);
+	}
+
+	/**
+	 * Create a new session forked from `source` up to `leafId` (or an empty forked session when null).
+	 * The new header links the source file as `parentSession`; persisted sources keep the branch in a
+	 * normal session file, while in-memory sources clone the branch in memory with a new session ID.
+	 */
+	static forkBranch(source: SessionManager, leafId: string | null, targetCwd: string): SessionManager {
+		const previousSessionFile = source.getSessionFile();
+		if (source.isPersisted() && previousSessionFile && leafId && existsSync(previousSessionFile)) {
+			const opened = SessionManager.open(previousSessionFile, source.getCustomSessionDir(), targetCwd);
+			if (opened.getEntry(leafId)) {
+				const forkedPath = opened.createBranchedSession(leafId);
+				if (!forkedPath) throw new Error("Failed to create forked child session");
+				return opened;
+			}
+		}
+
+		const cwd = resolvePath(targetCwd);
+		const newSessionId = createSessionId();
+		const timestamp = new Date().toISOString();
+		const header: SessionHeader = {
+			type: "session",
+			version: CURRENT_SESSION_VERSION,
+			id: newSessionId,
+			timestamp,
+			cwd,
+			...(previousSessionFile ? { parentSession: previousSessionFile } : {}),
+		};
+		const pathEntries = (leafId ? source.getBranch(leafId) : []).map((entry) => ({ ...entry }));
+		const manager = new SessionManager(cwd, source.getCustomSessionDir(), undefined, false, undefined, [
+			header,
+			...pathEntries,
+		]);
+		manager.persist = source.isPersisted();
+		manager.sessionDir = manager.persist ? (manager.customSessionDir ?? getDefaultSessionDirPath(cwd)) : "";
+		if (manager.persist) {
+			const fileTimestamp = timestamp.replace(/[:.]/g, "-");
+			manager.sessionFile = join(manager.getSessionDir(), `${fileTimestamp}_${newSessionId}.jsonl`);
+			if (manager._hasConversation()) {
+				manager._rewriteFile();
+				manager.flushed = true;
+			}
+		}
+		return manager;
 	}
 
 	/** Create an in-memory session (no file persistence), optionally from entries held outside the filesystem. */

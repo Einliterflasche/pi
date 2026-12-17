@@ -11,7 +11,7 @@ import type { AgentSessionRuntime } from "../core/agent-session-runtime.ts";
 import { flushRawStdout, waitForRawStdoutBackpressure, writeRawStdout } from "../core/output-guard.ts";
 import { killTrackedDetachedChildren } from "../utils/shell.ts";
 import { writeDiagnosticsToStderr } from "./diagnostics-stderr.ts";
-import { toJsonEvent } from "./json-event.ts";
+import { toJsonAgentTreeEvent, toJsonEvent } from "./json-event.ts";
 
 /**
  * Options for print mode.
@@ -36,6 +36,7 @@ export async function runPrintMode(runtimeHost: AgentSessionRuntime, options: Pr
 	let exitCode = 0;
 	let session = runtimeHost.session;
 	let unsubscribe: (() => void) | undefined;
+	let unsubscribeAgents: (() => void) | undefined;
 	let unsubscribeBackpressure: (() => void) | undefined;
 	let disposing: Promise<void> | undefined;
 	// SIGTERM/SIGHUP received so far. Only a repeated signal forces exit during disposal.
@@ -46,6 +47,7 @@ export async function runPrintMode(runtimeHost: AgentSessionRuntime, options: Pr
 	const disposeRuntime = (): Promise<void> => {
 		disposing ??= (async () => {
 			unsubscribe?.();
+			unsubscribeAgents?.();
 			unsubscribeBackpressure?.();
 			await runtimeHost.dispose();
 		})();
@@ -81,12 +83,19 @@ export async function runPrintMode(runtimeHost: AgentSessionRuntime, options: Pr
 		session = runtimeHost.session;
 		// Subscribe before binding so events emitted by session_start handlers (e.g. appended entries) reach the JSON output.
 		unsubscribe?.();
+		unsubscribeAgents?.();
 		unsubscribeBackpressure?.();
 		unsubscribe = session.subscribe((event) => {
 			if (mode === "json") {
 				writeRawStdout(`${JSON.stringify(toJsonEvent(event))}\n`);
 			}
 		});
+		unsubscribeAgents =
+			mode === "json"
+				? session.agents.subscribe((event) => {
+						writeRawStdout(`${JSON.stringify(toJsonAgentTreeEvent(event))}\n`);
+					})
+				: undefined;
 		unsubscribeBackpressure =
 			mode === "json"
 				? session.agent.subscribe(async () => {
@@ -141,6 +150,9 @@ export async function runPrintMode(runtimeHost: AgentSessionRuntime, options: Pr
 		for (const message of messages) {
 			await session.prompt(message);
 		}
+
+		// Wait for children, pending reports, and any runs those reports trigger before leaving.
+		await session.agents.waitForIdle();
 
 		if (mode === "text") {
 			const state = session.state;

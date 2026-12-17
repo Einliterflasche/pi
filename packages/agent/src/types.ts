@@ -637,6 +637,12 @@ export interface AgentTool<TParameters extends object = object, TDetails = any> 
 	 * If omitted, the default execution mode applies.
 	 */
 	executionMode?: ToolExecutionMode;
+	/**
+	 * Whether background job control applies to this tool. Default true. A tool with false always
+	 * blocks in the current turn: its model declaration omits the reserved `blocking` parameter,
+	 * and a model-supplied `blocking: false` is rejected.
+	 */
+	allowBackground?: boolean;
 }
 
 /** Context snapshot passed into the low-level agent loop. */

@@ -25,6 +25,26 @@ export {
 	createAgentSessionFromServices,
 	createAgentSessionServices,
 } from "./agent-session-services.ts";
+export type { AgentTree } from "./agents/tree.ts";
+export type {
+	AgentAwaitOptions,
+	AgentChildSessionFactory,
+	AgentChildSessionOptions,
+	AgentInfo,
+	AgentOutcome,
+	AgentRef,
+	AgentResult,
+	AgentRunSettlement,
+	AgentSendDisposition,
+	AgentSendResult,
+	AgentStatus,
+	AgentStopResult,
+	AgentsApi,
+	AgentTranscript,
+	AgentTreeEvent,
+	AgentWake,
+	SpawnAgentOptions,
+} from "./agents/types.ts";
 export { type BashExecutorOptions, type BashResult, executeBashWithOperations } from "./bash-executor.ts";
 export type { CacheWarmingDecision, CacheWarmingStatus } from "./cache-warmer.ts";
 export type { CompactionResult } from "./compaction/index.ts";

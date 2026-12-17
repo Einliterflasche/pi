@@ -129,7 +129,7 @@ See [Settings](settings.md#tools) for configuring the default tool selection.
 - `-nt`, `--no-tools`<br>
   Starts with all built-in, extension, custom, and MCP tools disabled.
 
-Default enabled tools are `read`, `bash`, `edit`, `write`, `await_job`, `abort_job`, and `list_jobs`, unless `defaultTools` changes them. `await_job`, `abort_job`, and `list_jobs` control background jobs; tool calls take an optional `blocking` parameter (omitted waits and auto-detaches after 10 seconds, `true` waits indefinitely, `false` returns a job handle immediately). Background jobs are in-memory and logs live under the OS temp directory. `--tools` with plain names replaces the whole selection, so name every tool you want. Like `defaultTools`, it also accepts a list of only `+name` and `-name` entries, which adds tools to or removes them from the default selection: `pi --tools +codemode,-write` keeps the other default tools, enables `codemode`, and disables `write`. These entries take exact tool names, not `*` patterns; use `--exclude-tools` to disable tools by pattern. Plain names and `+name`/`-name` entries cannot be mixed. `/reload` enables tools newly added to `defaultTools`, but a tool removed with `-name` stays removed.
+Default enabled tools are `read`, `bash`, `edit`, `write`, `await_job`, `abort_job`, `list_jobs`, `spawn_agent`, `send_message`, `await_agent`, `list_agents`, `stop_agent`, and `wait_for_input`, unless `defaultTools` changes them. `await_job`, `abort_job`, and `list_jobs` control background jobs; tool calls take an optional `blocking` parameter (omitted waits and auto-detaches after 10 seconds, `true` waits indefinitely, `false` returns a job handle immediately). `await_agent` and `wait_for_input` always block in the current turn and never auto-detach. Background jobs are in-memory and logs live under the OS temp directory. `--tools` with plain names replaces the whole selection, so name every tool you want. Like `defaultTools`, it also accepts a list of only `+name` and `-name` entries, which adds tools to or removes them from the default selection: `pi --tools +codemode,-write` keeps the other default tools, enables `codemode`, and disables `write`. These entries take exact tool names, not `*` patterns; use `--exclude-tools` to disable tools by pattern. Plain names and `+name`/`-name` entries cannot be mixed. `/reload` enables tools newly added to `defaultTools`, but a tool removed with `-name` stays removed.
 
 <a id="mcp-tools"></a>
 
@@ -154,6 +154,12 @@ The MCP resource tools (`list_mcp_resources`, `list_mcp_resource_templates`, `re
 | `await_job` | Wait for a background job and return its result |
 | `abort_job` | Cancel a background job |
 | `list_jobs` | List background jobs and their status |
+| `spawn_agent` | Start another agent asynchronously in its own session |
+| `send_message` | Send a message to another live agent (idle starts a run, busy injects steering) |
+| `await_agent` | Wait for an agent to finish and get its result without stopping it |
+| `list_agents` | List live agents and their normal session files |
+| `stop_agent` | Stop an agent and dispose it; recursive by default |
+| `wait_for_input` | Block until a message, job completion, notification, or timeout |
 
 Built-in extensions add two more tools. They are off by default; the MCP extension turns them on when an MCP server needs them (see [MCP](mcp.md#control-tool-exposure)). To enable them yourself, name them in `--tools` or `defaultTools`.
 

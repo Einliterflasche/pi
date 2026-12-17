@@ -12,6 +12,7 @@ import {
 } from "@earendil-works/pi-ai";
 import type { KeyId } from "@earendil-works/pi-tui";
 import { type Theme, theme } from "../../modes/interactive/theme/theme.ts";
+import type { AgentsApi } from "../agents/types.ts";
 import type { CacheWarmingAction } from "../cache-warmer.ts";
 import type { ResourceDiagnostic } from "../diagnostics.ts";
 import type { KeybindingsConfig } from "../keybindings.ts";
@@ -27,6 +28,7 @@ import {
 import type { VirtualModelDefinition } from "../virtual-models.ts";
 import type {
 	AgentBeforeSettleEvent,
+	BeforeAgentStartAgentEvent,
 	BeforeAgentStartCustomEvent,
 	BeforeAgentStartEvent,
 	BeforeAgentStartEventResult,
@@ -118,6 +120,23 @@ const RESERVED_KEYBINDINGS_FOR_EXTENSION_CONFLICTS = [
 
 type BuiltInKeyBindings = Partial<Record<KeyId, { keybinding: string; restrictOverride: boolean }>>;
 
+function createUnavailableAgentsApi(): AgentsApi {
+	const unavailable = (): never => {
+		throw new Error("Agent operations are not available in this context");
+	};
+	return {
+		list: () => [],
+		view: unavailable,
+		spawn: async () => unavailable(),
+		send: async () => unavailable(),
+		await: async () => unavailable(),
+		stop: async () => unavailable(),
+		notify: () => {},
+		subscribe: () => () => {},
+		waitForIdle: async () => {},
+	};
+}
+
 const buildBuiltinKeybindings = (resolvedKeybindings: KeybindingsConfig): BuiltInKeyBindings => {
 	const builtinKeybindings = {} as BuiltInKeyBindings;
 	for (const [keybinding, keys] of Object.entries(resolvedKeybindings)) {
@@ -169,7 +188,8 @@ function isUserBashEventResult(value: unknown): value is UserBashEventResult {
 /** The message that starts a run: the before_agent_start event without its prompt fields. */
 export type BeforeAgentStartTrigger =
 	| Pick<BeforeAgentStartUserEvent, "messageType" | "prompt" | "images">
-	| Pick<BeforeAgentStartCustomEvent, "messageType" | "message">;
+	| Pick<BeforeAgentStartCustomEvent, "messageType" | "message">
+	| Pick<BeforeAgentStartAgentEvent, "messageType" | "message">;
 
 /** Combined result from all before_agent_start handlers. */
 interface BeforeAgentStartCombinedResult {
@@ -393,6 +413,7 @@ export class ExtensionRunner {
 		waitForJob: async (jobId) => ({ kind: "unknown", jobId }),
 		cancelJob: async (jobId) => ({ kind: "unknown", jobId }),
 	});
+	private getAgentsFn: () => AgentsApi = createUnavailableAgentsApi;
 	/** Registered MCP servers already reported as unhandled. */
 	private readonly reportedMcpServers = new Set<string>();
 	private newSessionHandler: NewSessionHandler = async () => ({ cancelled: false });
@@ -454,6 +475,8 @@ export class ExtensionRunner {
 		this.runtime.setModel = actions.setModel;
 		this.runtime.getThinkingLevel = actions.getThinkingLevel;
 		this.runtime.setThinkingLevel = actions.setThinkingLevel;
+		this.runtime.notify = actions.notify;
+		this.runtime.getAgents = actions.getAgents;
 		this.runtime.createContext = () => this.createContext();
 
 		// Context actions (required)
@@ -474,6 +497,7 @@ export class ExtensionRunner {
 		this.getCallableToolsFn = contextActions.getCallableTools ?? (() => []);
 		this.getJobsFn = contextActions.getJobs ?? this.getJobsFn;
 		this.getJobContextFn = contextActions.getJobContext ?? this.getJobContextFn;
+		this.getAgentsFn = contextActions.getAgents ?? (() => createUnavailableAgentsApi());
 
 		// Servers registered from now on reach the extension that connects them right away. Servers
 		// registered during loading are read on session_start.
@@ -979,6 +1003,10 @@ export class ExtensionRunner {
 			getSystemPrompt: () => {
 				runner.assertActive();
 				return runner.getSystemPromptFn();
+			},
+			get agents() {
+				runner.assertActive();
+				return runner.getAgentsFn();
 			},
 		};
 	}

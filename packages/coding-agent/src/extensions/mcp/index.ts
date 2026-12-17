@@ -638,6 +638,13 @@ export function createMcpExtension(options: McpExtensionOptions = {}): Extension
 				credentials: getCredentials(runtime),
 				providerToken: async (provider) => modelRegistry?.getApiKeyForProvider(provider),
 				log: getServerLog(runtime),
+				onNotification: (method, params) => {
+					try {
+						pi.notify("mcp", { server: server.entry.name, method, params });
+					} catch {
+						// A late notification after session shutdown has no active extension API.
+					}
+				},
 				onTools: (connection) => {
 					if (isCurrent()) registerTools(connection);
 				},

@@ -783,6 +783,64 @@ Response:
 
 The current session name is available via `get_state` in the `sessionName` field. To set the initial name when starting RPC mode, pass `--name <name>` or `-n <name>` to the `pi --mode rpc` process.
 
+## Agents
+
+RPC mode exposes the same live agent tree as `session.agents`. Agent tree events (see [JSON Event Stream](json.md#agent-tree-events)) stream on stdout alongside session events.
+
+### get_agents
+
+List live agents in creation order.
+
+```json
+{"type": "get_agents"}
+```
+
+Response:
+```json
+{"type": "response", "command": "get_agents", "success": true, "data": {"agents": [{"name": "main", "isRoot": true, "isCaller": true, "status": "idle", "sessionId": "uuid", "sessionFile": "/path/session.jsonl", "model": "provider/model", "cwd": "/project", "createdAt": 1733234400000}]}}
+```
+
+### send_agent_message
+
+Send a user message into a live agent chat. The response returns the acceptance disposition; events continue asynchronously.
+
+```json
+{"type": "send_agent_message", "agent": "scout", "message": "Check the tests"}
+```
+
+Response:
+```json
+{"type": "response", "command": "send_agent_message", "success": true, "data": {"to": {"name": "scout", "sessionId": "uuid"}, "disposition": "started", "report": false}}
+```
+
+`disposition` is `started`, `queued` (injected into a busy run), or `handled`.
+
+### stop_agent
+
+Stop a live agent, abort its run, drop queued inputs and pending reports, dispose its session, and free its name. `recursive` defaults to `true` and stops descendants first; `false` leaves descendants live and detached.
+
+```json
+{"type": "stop_agent", "name": "scout", "recursive": true}
+```
+
+Response:
+```json
+{"type": "response", "command": "stop_agent", "success": true, "data": {"name": "scout", "recursive": true, "stopped": ["worker", "scout"]}}
+```
+
+### get_agent_transcript
+
+Return a live agent's transcript snapshot: agent info, branch entries, leaf ID, and messages.
+
+```json
+{"type": "get_agent_transcript", "name": "scout"}
+```
+
+Response:
+```json
+{"type": "response", "command": "get_agent_transcript", "success": true, "data": {"agent": {"name": "scout", "status": "idle", "isCaller": false, "isRoot": false, "parentName": "main", "sessionId": "uuid", "sessionFile": "/path/session.jsonl", "model": "provider/model", "cwd": "/project", "createdAt": 1733234400000}, "entries": [], "sessionId": "uuid", "leafId": null, "messages": []}}
+```
+
 ## Discoverable commands
 
 ### get_commands
