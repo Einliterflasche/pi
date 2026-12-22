@@ -728,6 +728,13 @@ describe("SettingsManager", () => {
 			expect(SettingsManager.inMemory().getDefaultTools()).toBeUndefined();
 		});
 
+		it("enables codemode by default and lets modifiers disable it", () => {
+			expect(SettingsManager.inMemory({ defaultTools: ["+tool_search"] }).getDefaultTools()).toContain("codemode");
+			const defaultsWithoutCodemode = SettingsManager.inMemory({ defaultTools: ["-codemode"] }).getDefaultTools();
+			expect(defaultsWithoutCodemode).not.toContain("codemode");
+			expect(defaultsWithoutCodemode).toContain("read");
+		});
+
 		it("applies +name and -name to the default selection", () => {
 			expect(SettingsManager.inMemory({ defaultTools: ["+codemode", "-write"] }).getDefaultTools()).toEqual([
 				"read",

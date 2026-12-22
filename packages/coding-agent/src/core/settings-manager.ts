@@ -98,6 +98,7 @@ export const DEFAULT_TOOL_NAMES: readonly string[] = [
 	"list_agents",
 	"stop_agent",
 	"wait_for_input",
+	"codemode",
 ];
 
 /** Whether a tool selection entry is a `+name` or `-name` modifier. */

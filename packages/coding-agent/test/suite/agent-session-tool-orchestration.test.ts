@@ -165,7 +165,7 @@ describe("AgentSession tool orchestration", () => {
 		expect(await call("guide")).toBe("Tool ghost not found");
 	});
 
-	it("registers codemode and tool_search inactive until they are named", async () => {
+	it("enables codemode by default and tool_search only when named", async () => {
 		const extensionFactories = [createCodemodeExtension(), createToolSearchExtension()];
 		const plain = await createHarness({ extensionFactories });
 		harnesses.push(plain);
@@ -186,9 +186,10 @@ describe("AgentSession tool orchestration", () => {
 			"list_agents",
 			"stop_agent",
 			"wait_for_input",
+			"codemode",
 		]);
 
-		// --tools and the defaultTools setting name them explicitly.
+		// --tools and the defaultTools setting can replace the default selection.
 		const allowed = await createHarness({ allowedToolNames: ["read", "codemode"], extensionFactories });
 		harnesses.push(allowed);
 		expect(allowed.session.getActiveToolNames()).toEqual(["read", "codemode"]);

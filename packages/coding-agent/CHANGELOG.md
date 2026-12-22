@@ -42,6 +42,7 @@
 
 ### Changed
 
+- Enabled `codemode` by default; disable it with `defaultTools: ["-codemode"]` or `--tools=-codemode`
 - Updated the system prompt's background-job guidance: optional `blocking: boolean | null` is shown as defaulting to `null`, encourages continuing independent work instead of waiting, and the rule now sits at the bottom of the rules list; removed the duplicate `await_job` guideline.
 - `@` file completion in the editor inserts selected files and folders as plain paths, without the `@` ([#12758](https://github.com/earendil-works/pi/issues/12758))
 - The `powershell` tool sets `POWERSHELL_TELEMETRY_OPTOUT=1` unless the environment already sets it: PowerShell 7 (`pwsh`) skips its startup telemetry, which saves ~25 ms of the ~330 ms each `pwsh` command takes to start
