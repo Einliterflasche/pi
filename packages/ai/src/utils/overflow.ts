@@ -87,6 +87,15 @@ const NON_OVERFLOW_PATTERNS = [
 	/too many requests/i, // Generic HTTP 429 style
 ];
 
+/** Classify a provider error before discarding private details from its message. */
+export function isContextOverflowError(provider: string, message: string): boolean {
+	if (NON_OVERFLOW_PATTERNS.some((pattern) => pattern.test(message))) return false;
+	return (
+		OVERFLOW_PATTERNS.some((pattern) => pattern.test(message)) ||
+		(provider === "cerebras" && CEREBRAS_BODYLESS_OVERFLOW_PATTERN.test(message))
+	);
+}
+
 /**
  * Check if an assistant message represents a context overflow error.
  *
@@ -147,16 +156,7 @@ const NON_OVERFLOW_PATTERNS = [
 export function isContextOverflow(message: AssistantMessage, contextWindow?: number): boolean {
 	// Case 1: Check error message patterns
 	if (message.stopReason === "error" && message.errorMessage) {
-		// Skip messages matching known non-overflow patterns (e.g. throttling / rate-limit)
-		const isNonOverflow = NON_OVERFLOW_PATTERNS.some((p) => p.test(message.errorMessage!));
-		if (!isNonOverflow) {
-			if (OVERFLOW_PATTERNS.some((p) => p.test(message.errorMessage!))) {
-				return true;
-			}
-			if (message.provider === "cerebras" && CEREBRAS_BODYLESS_OVERFLOW_PATTERN.test(message.errorMessage)) {
-				return true;
-			}
-		}
+		return isContextOverflowError(message.provider, message.errorMessage);
 	}
 
 	// Case 2: Silent overflow (z.ai style) - successful but usage exceeds context

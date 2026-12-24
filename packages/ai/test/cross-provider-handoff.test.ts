@@ -110,6 +110,7 @@ const PROVIDER_MODEL_PAIRS: ProviderModelPair[] = [
 	{ provider: "together", model: "moonshotai/Kimi-K3", label: "together-kimi-k3" },
 	// Baseten
 	{ provider: "baseten", model: "zai-org/GLM-5.2", label: "baseten-glm-5.2" },
+	{ provider: "ppq", model: "deepseek-v4-1-flash-1214", label: "ppq-deepseek-v4-1-flash-1214" },
 	// Kimi For Coding
 	{ provider: "kimi-coding", model: "kimi-for-coding", label: "kimi-for-coding" },
 	// Meta
@@ -192,6 +193,8 @@ async function getApiKey(provider: string): Promise<string | undefined> {
  * Synchronous check for API key availability (env vars only, for skipIf)
  */
 function hasApiKey(pair: ProviderModelPair): boolean {
+	// This suite forwards the synthetic conversation to other providers. Require explicit live opt-in.
+	if (pair.provider === "ppq" && process.env.PI_PPQ_LIVE !== "inference") return false;
 	if (pair.provider === "azure") {
 		return hasAzureOpenAICredentials();
 	}

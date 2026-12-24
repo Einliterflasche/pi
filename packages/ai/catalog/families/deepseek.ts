@@ -36,8 +36,8 @@ const QWEN_FORMAT_PROVIDERS = new Set([
 	"qwen-token-plan-individual",
 	"qwen-token-plan-individual-cn",
 ]);
-// These hosts accept native reasoning efforts instead of DeepSeek's thinking toggle.
-const NATIVE_EFFORT_PROVIDERS = new Set(["openrouter", "opencode"]);
+// These hosts supply their own reasoning format instead of DeepSeek's thinking toggle.
+const HOST_FORMAT_PROVIDERS = new Set(["openrouter", "opencode", "ppq"]);
 
 function isDeepSeekV4(model: ChatModel): model is Model<"openai-completions"> {
 	return model.api === "openai-completions" && model.id.includes("deepseek-v4");
@@ -48,7 +48,7 @@ export function applyDeepSeekCompatRules(model: ChatModel): void {
 	if (!isDeepSeekV4(model) || QWEN_FORMAT_PROVIDERS.has(model.provider)) return;
 	mergeCompat(
 		model,
-		NATIVE_EFFORT_PROVIDERS.has(model.provider)
+		HOST_FORMAT_PROVIDERS.has(model.provider)
 			? { requiresReasoningContentOnAssistantMessages: DEEPSEEK_COMPAT.requiresReasoningContentOnAssistantMessages }
 			: DEEPSEEK_COMPAT,
 	);

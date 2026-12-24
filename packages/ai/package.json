@@ -90,7 +90,8 @@
 		"http-proxy-agent": "9.1.0",
 		"https-proxy-agent": "9.1.0",
 		"openai": "7.59.0",
-		"partial-json": "0.1.7"
+		"partial-json": "0.1.7",
+		"tinfoil": "2.1.0"
 	},
 	"keywords": [
 		"ai",
@@ -113,8 +114,12 @@
 		"node": ">=22.19.0"
 	},
 	"devDependencies": {
+		"@panva/hpke-noble": "1.1.9",
+		"@tinfoilsh/verifier": "2.1.0",
 		"@types/node": "22.19.19",
 		"canvas": "3.2.3",
+		"ehbp": "0.8.0",
+		"hpke": "1.1.10",
 		"typebox": "1.3.27",
 		"vitest": "4.1.12"
 	}

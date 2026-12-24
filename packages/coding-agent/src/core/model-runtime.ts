@@ -233,7 +233,8 @@ export class ModelRuntime implements Models {
 			...builtinProviderCatalog.builtinProviders(),
 			builtinProviderCatalog.googleAiUltraProvider(PI_GOOGLE_AI_ULTRA_CLIENT),
 		].map((provider) => {
-			if (provider.id === "radius") return provider;
+			// PPQ's encrypted transport is bound to the exact model and relay shipped with pi.
+			if (provider.id === "radius" || provider.id === "ppq") return provider;
 			// OpenRouter narrows the catalog to the models, limits and prices of the user's key.
 			if (provider.id === "openrouter") {
 				return withPersonalizedCatalog(
@@ -279,7 +280,7 @@ export class ModelRuntime implements Models {
 		for (const [providerId, provider] of this.defaultBuiltins) this.builtins.set(providerId, provider);
 		for (const providerId of this.config.getProviderIds()) {
 			const config = this.config.getProvider(providerId);
-			if (config?.oauth !== "radius" || !config.baseUrl) continue;
+			if (config?.oauth !== "radius" || !config.baseUrl || providerId.trim().toLowerCase() === "ppq") continue;
 			this.builtins.set(
 				providerId,
 				builtinProviderCatalog.radiusProvider({
@@ -315,12 +316,23 @@ export class ModelRuntime implements Models {
 	private composeProvider(providerId: string): Provider | undefined {
 		const base = this.nativeExtensionProviders.get(providerId) ?? this.builtins.get(providerId);
 		const extension = this.extensionProviders.get(providerId);
-		if (!this.config.getProvider(providerId) && !extension) {
+		const config = this.config.getProvider(providerId);
+		if (!config && !extension) {
 			// No overlays: use the builtin untouched so its auth/login/stream behavior is exact.
 			this.compositionErrors.delete(providerId);
 			return base;
 		}
 		try {
+			// A custom model can select a generic API and bypass the encrypted transport.
+			if (
+				providerId.trim().toLowerCase() === "ppq" &&
+				(providerId !== "ppq" ||
+					config?.oauth ||
+					config?.models?.length ||
+					(config?.baseUrl && config.baseUrl !== base?.baseUrl))
+			) {
+				throw new Error("PPQ uses a fixed encrypted model and endpoint. Use /login ppq or PPQ_API_KEY.");
+			}
 			const provider = composeModelProvider(providerId, base, this.config, extension);
 			this.compositionErrors.delete(providerId);
 			return provider;

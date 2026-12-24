@@ -111,6 +111,7 @@ export type KnownProvider =
 	| "groq"
 	| "cerebras"
 	| "openrouter"
+	| "ppq"
 	| "vercel-ai-gateway"
 	| "zai"
 	| "zai-coding-cn"

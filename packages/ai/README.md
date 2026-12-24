@@ -79,6 +79,7 @@ Unified LLM API with provider collections, automatic auth resolution, token and 
 - **Cloudflare Workers AI**
 - **xAI**
 - **OpenRouter**
+- **PPQ.ai** (end-to-end encrypted DeepSeek V4.1 Flash 1214)
 - **Vercel AI Gateway**
 - **ZAI Coding Plan (Global)** (with separate China provider)
 - **MiniMax** (with separate China provider)
@@ -512,6 +513,7 @@ Built-in providers resolve these env vars (Node.js; in browsers pass `apiKey` ex
 | Together AI | `TOGETHER_API_KEY` |
 | Baseten | `BASETEN_API_KEY` |
 | OpenRouter | `OPENROUTER_API_KEY` |
+| PPQ.ai | `PPQ_API_KEY` |
 | Vercel AI Gateway | `AI_GATEWAY_API_KEY` |
 | ZAI Coding Plan (Global) | `ZAI_API_KEY` |
 | ZAI Coding Plan (China) | `ZAI_CODING_CN_API_KEY` |
@@ -531,6 +533,8 @@ Built-in providers resolve these env vars (Node.js; in browsers pass `apiKey` ex
 | Xiaomi MiMo Token Plan (Amsterdam) | `XIAOMI_TOKEN_PLAN_AMS_API_KEY` |
 | Xiaomi MiMo Token Plan (Singapore) | `XIAOMI_TOKEN_PLAN_SGP_API_KEY` |
 | GitHub Copilot | `COPILOT_GITHUB_TOKEN` |
+
+For [PPQ.ai](https://ppq.ai/api-docs/private-tee), use `models.getModel('ppq', 'deepseek-v4-1-flash-1214')` with a stored key, `PPQ_API_KEY`, or the `apiKey` option. Pi verifies the Tinfoil router and encrypts the chat body before calling `fetch`. The relay sees the key and routing metadata. The endpoint and network headers are fixed, so custom headers and client identity settings have no effect. Local hooks such as `onPayload` and `onProviderStreamEvent` still see plaintext.
 
 Qwen Token Plan has a Team and an Individual (Personal) provider per region; each exposes only the
 models documented for its subscription. Set the key variable of your plan.
@@ -2021,6 +2025,22 @@ Compat is a strict superset of the root entrypoint, so a file can switch its imp
 The separate `ImagesModels`/`ImagesProvider` collection that existed briefly (`createImagesModels()`, `createImagesProvider()`, `openrouterImagesProvider()`, `builtinImagesModels()`) is gone: image models now live on the regular provider. Replace `builtinImagesModels()` with `builtinModels()`, `imagesModels.getModel()` with `models.getModelOfType('image', ...)`, and `createImagesProvider({ models, api })` with `createProvider({ models, images })`. The old plural image type names are removed; use `ImageModel` and `ImageApi`, and add `type: "image"` to image model literals.
 
 ## Development
+
+### Testing PPQ
+
+From `packages/ai`, run the local encrypted exchange tests with
+
+```bash
+node ../../node_modules/vitest/dist/cli.js --run test/ppq.test.ts
+```
+
+To check the live model mapping, verify a fresh attestation and test replay rejection without sending a chat request, run
+
+```bash
+PI_PPQ_LIVE=attest node ../../node_modules/vitest/dist/cli.js --run test/ppq-e2e.test.ts
+```
+
+Setting `PI_PPQ_LIVE=inference` with `PPQ_API_KEY` also sends one paid synthetic request capped at 16 output tokens.
 
 ### Adding a New Provider
 

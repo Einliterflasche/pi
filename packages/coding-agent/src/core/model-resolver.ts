@@ -60,6 +60,7 @@ export const defaultModelPerProvider: Partial<Record<KnownProvider, string>> = {
 	"xiaomi-token-plan-cn": "mimo-v2.6-pro",
 	"xiaomi-token-plan-ams": "mimo-v2.6-pro",
 	"xiaomi-token-plan-sgp": "mimo-v2.6-pro",
+	ppq: "deepseek-v4-1-flash-1214",
 };
 
 export interface ScopedModel {
@@ -125,6 +126,9 @@ function splitThinkingSuffix(text: string): { base: string; thinkingLevel: Think
 	return { base: text.substring(0, colonIndex), thinkingLevel: suffix };
 }
 
+// A literal provider prefix selects an encrypted route even if another provider lists a matching id.
+const PPQ_REFERENCE = /^\s*ppq\s*\//i;
+
 function splitProviderPrefix(
 	text: string,
 	models: readonly Model<Api>[],
@@ -154,8 +158,16 @@ export function resolveModelReference(
 ): ModelReferenceResult {
 	const text = request.text.trim();
 	if (!text) return { status: "not-found" };
-	const constraint = request.provider?.toLowerCase();
-	const pool = constraint ? models.filter((model) => model.provider.toLowerCase() === constraint) : models;
+	let constraint = request.provider?.toLowerCase();
+	if (PPQ_REFERENCE.test(text)) {
+		if (constraint && constraint !== "ppq") return { status: "not-found" };
+		constraint = "ppq";
+	}
+	const pool = constraint
+		? models.filter((model) =>
+				constraint === "ppq" ? model.provider === "ppq" : model.provider.toLowerCase() === constraint,
+			)
+		: models;
 	const result = resolveText(text, request, pool, usable);
 	if (result.status !== "not-found") return result;
 
@@ -316,7 +328,7 @@ function buildFallbackModel(providerModels: [Model<Api>, ...Model<Api>[]], model
 }
 
 export interface ModelScopeDiagnostic {
-	type: "warning";
+	type: "warning" | "error";
 	code: "no-match" | "invalid-thinking-level" | "ambiguous";
 	message: string;
 	pattern: string;
@@ -345,7 +357,12 @@ export function resolveModelScopeFromModels(
 		}
 	};
 	const noMatch = (pattern: string) =>
-		diagnostics.push({ type: "warning", code: "no-match", message: `No models match pattern "${pattern}"`, pattern });
+		diagnostics.push({
+			type: PPQ_REFERENCE.test(pattern) ? "error" : "warning",
+			code: "no-match",
+			message: `No models match pattern "${pattern}"`,
+			pattern,
+		});
 	const ambiguous = (pattern: string, candidates: readonly Model<Api>[]) => {
 		const providers = [...new Set(candidates.map((m) => m.provider))].sort((a, b) => a.localeCompare(b));
 		diagnostics.push({
@@ -378,10 +395,12 @@ export function resolveModelScopeFromModels(
 			} else {
 				// Match against "provider/modelId" format OR just model ID
 				// This allows "*sonnet*" to match without requiring "anthropic/*sonnet*"
+				const privateScope = PPQ_REFERENCE.test(globPattern);
 				matches = models.filter(
 					(m) =>
-						minimatch(`${m.provider}/${m.id}`, globPattern, { nocase: true }) ||
-						minimatch(m.id, globPattern, { nocase: true }),
+						(!privateScope || m.provider === "ppq") &&
+						(minimatch(`${m.provider}/${m.id}`, globPattern, { nocase: true }) ||
+							minimatch(m.id, globPattern, { nocase: true })),
 				);
 			}
 			if (matches.length === 0) noMatch(pattern);
@@ -414,7 +433,15 @@ export async function resolveModelScopeWithDiagnostics(
 	modelRuntime: ModelRuntime,
 	options?: AuthOperationOptions,
 ): Promise<ResolveModelScopeResult> {
-	return resolveModelScopeFromModels(patterns, await modelRuntime.getAvailable(undefined, options));
+	const available = await modelRuntime.getAvailable(undefined, options);
+	// Dropping the only requested model would make startup select an unrelated provider.
+	if (
+		patterns.some((pattern) => PPQ_REFERENCE.test(pattern)) &&
+		!available.some((model) => model.provider === "ppq")
+	) {
+		return resolveModelScopeFromModels(patterns, [...available, ...modelRuntime.getModels("ppq")]);
+	}
+	return resolveModelScopeFromModels(patterns, available);
 }
 
 export interface ResolveCliModelResult {
@@ -502,6 +529,13 @@ export function resolveCliModel(options: {
 	}
 
 	const { target } = result;
+	if (target?.provider === "ppq") {
+		return {
+			model: undefined,
+			warning: undefined,
+			error: `PPQ only supports ppq/${defaultModelPerProvider.ppq} through its encrypted relay.`,
+		};
+	}
 	if (!target) {
 		return {
 			model: undefined,
@@ -611,7 +645,14 @@ export async function findInitialModel(options: {
 		else if (errors.has(id)) warnings.push(`Could not refresh the ${name} model catalog.`);
 	}
 
+	let allowFallback = true;
 	async function restore(provider: string, id: string) {
+		// A missing credential must not silently send an encrypted session to a different provider.
+		// Keep the model selected so normal login guidance and /login still work.
+		if (provider.trim().toLowerCase() === "ppq") {
+			allowFallback = false;
+			return modelRuntime.getModel("ppq", id);
+		}
 		if (!modelRuntime.hasConfiguredAuth(provider)) return undefined;
 		const cached = modelRuntime.getModel(provider, id);
 		if (cached || !pending.has(provider)) return cached;
@@ -624,9 +665,10 @@ export async function findInitialModel(options: {
 		model = await restore(previous.provider, previous.modelId);
 		if (!model) warnings.push(`Could not restore model ${previous.provider}/${previous.modelId}.`);
 	}
-	if (!model && defaultProvider && defaultModelId) model = await restore(defaultProvider, defaultModelId);
+	if (!model && allowFallback && defaultProvider && defaultModelId)
+		model = await restore(defaultProvider, defaultModelId);
 
-	if (!model) {
+	if (!model && allowFallback) {
 		const byProvider = Map.groupBy(modelRuntime.getAvailableSnapshot(), (entry) => entry.provider);
 		const providers = new Set([...Object.keys(defaultModelPerProvider), ...byProvider.keys(), ...pending.keys()]);
 		for (const id of providers) {

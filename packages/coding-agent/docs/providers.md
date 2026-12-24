@@ -44,6 +44,7 @@ This table covers providers with a single primary API-key variable. Providers th
 | Cerebras | `CEREBRAS_API_KEY` |
 | xAI | `XAI_API_KEY` |
 | OpenRouter | `OPENROUTER_API_KEY` |
+| [PPQ.ai](#ppqai) | `PPQ_API_KEY` |
 | Vercel AI Gateway | `AI_GATEWAY_API_KEY` |
 | ZAI Coding Plan (Global) | `ZAI_API_KEY` |
 | ZAI Coding Plan (China) | `ZAI_CODING_CN_API_KEY` |
@@ -138,6 +139,22 @@ Regional endpoints filter models to their region. To use one, set the base URL i
 ```
 
 If the base URL rejects the key at `/models/user` or does not have that endpoint, for example a proxy configured as the OpenRouter base URL, Pi lists every OpenRouter model.
+
+### PPQ.ai
+
+Run `/login ppq` or set `PPQ_API_KEY`. Select **DeepSeek V4.1 Flash 1214 (E2EE)** in `/model`, or start Pi with
+
+```bash
+pi --model ppq/deepseek-v4-1-flash-1214
+```
+
+This is the only built-in PPQ model. Pi connects directly to [PPQ's private relay](https://ppq.ai/api-docs/private-tee). No local proxy or `models.json` entry is needed. Use a Node version supported by the [Tinfoil SDK](https://www.npmjs.com/package/tinfoil/v/2.1.0) (22.23.4+, 24.22.1+ or 26.12.1+ within those release lines).
+
+Before sending a prompt, Pi uses the SDK to challenge the [Tinfoil confidential router](https://github.com/tinfoilsh/confidential-model-router) and verify its hardware evidence, signed software release, measurements and encryption key. The SDK rechecks expired evidence and key changes. Pi encrypts messages, images, tool definitions and results locally, authenticates the streamed reply, and checks its model ID. If verification fails, the request fails. Pi never retries over PPQ's ordinary chat endpoint.
+
+PPQ can see your API key, the routing alias `private/deepseek-v4-1-flash`, traffic sizes, timing and billing metadata. The encrypted body specifies `deepseek-v4-1-flash-1214`. The verified router sees the plaintext inside its enclave and verifies the inference servers. Pi relies on that router, the hardware and the release signers. It cannot independently verify the weights used for each answer.
+
+This protects traffic to PPQ. Local session files, extensions and tools still have access to content. Switching providers sends the conversation history to the newly selected provider.
 
 ### Azure OpenAI
 

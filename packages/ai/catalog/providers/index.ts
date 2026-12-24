@@ -30,6 +30,7 @@ import openaiCodex from "./openai-codex.ts";
 import opencode from "./opencode.ts";
 import opencodeGo from "./opencode-go.ts";
 import openrouter from "./openrouter.ts";
+import ppq from "./ppq.ts";
 import qwenTokenPlan from "./qwen-token-plan.ts";
 import qwenTokenPlanCn from "./qwen-token-plan-cn.ts";
 import qwenTokenPlanIndividual from "./qwen-token-plan-individual.ts";
@@ -76,6 +77,7 @@ export const PROVIDERS: readonly ProviderDefinition[] = [
 	opencodeGo,
 	opencode,
 	openrouter,
+	ppq,
 	qwenTokenPlanCn,
 	qwenTokenPlanIndividual,
 	qwenTokenPlanIndividualCn,

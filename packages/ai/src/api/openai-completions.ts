@@ -12,6 +12,7 @@ import type {
 	ChatCompletionToolMessageParam,
 } from "openai/resources/chat/completions.js";
 import { calculateCost, clampThinkingLevel } from "../models.ts";
+import { PPQ_MODEL } from "../providers/ppq-config.ts";
 import type {
 	AssistantMessage,
 	CacheRetention,
@@ -84,6 +85,7 @@ import {
 	parseOpenAIReasoningDetail,
 } from "./openai-completions-reasoning.ts";
 import { clampOpenAIPromptCacheKey } from "./openai-prompt-cache.ts";
+import { createPpqClient, isPpqModel, rethrowPpqError } from "./ppq.ts";
 import {
 	buildBaseOptions,
 	clampThinkingBudgetToAnswerRoom,
@@ -106,10 +108,16 @@ function hasHeader(headers: ProviderHeaders | undefined, name: string): boolean 
 	return false;
 }
 
-function getClientApiKey(provider: string, apiKey: string | undefined, headers: ProviderHeaders | undefined): string {
+function getClientApiKey(
+	model: Model<"openai-completions">,
+	apiKey: string | undefined,
+	headers: ProviderHeaders | undefined,
+): string {
 	if (apiKey) return apiKey;
-	if (hasHeader(headers, "authorization") || hasHeader(headers, "cf-aig-authorization")) return "unused";
-	throw new Error(`No API key for provider: ${provider}`);
+	if (!isPpqModel(model) && (hasHeader(headers, "authorization") || hasHeader(headers, "cf-aig-authorization"))) {
+		return "unused";
+	}
+	throw new Error(`No API key for provider: ${model.provider}`);
 }
 
 function hasToolHistory(messages: Message[]): boolean {
@@ -258,7 +266,7 @@ export const stream: StreamFunction<"openai-completions", OpenAICompletionsOptio
 		};
 
 		try {
-			const apiKey = getClientApiKey(model.provider, options?.apiKey, options?.headers);
+			const apiKey = getClientApiKey(model, options?.apiKey, options?.headers);
 			const compat = getCompat(model);
 			const grammarToolInputProperties = createGrammarToolInputProperties(
 				getDeclaredTools(normalizedContext.messages),
@@ -266,16 +274,19 @@ export const stream: StreamFunction<"openai-completions", OpenAICompletionsOptio
 			);
 			const cacheRetention = resolveCacheRetention(options?.cacheRetention, options?.env);
 			const cacheSessionId = cacheRetention === "none" ? undefined : options?.sessionId;
-			const client = createClient(
-				model,
-				normalizedContext,
-				apiKey,
-				options?.headers,
-				options?.identity,
-				options?.fetch,
-				cacheSessionId,
-				compat,
-			);
+			const isPpq = isPpqModel(model);
+			const client = isPpq
+				? createPpqClient(model, apiKey, cacheRetention, options?.fetch)
+				: createClient(
+						model,
+						normalizedContext,
+						apiKey,
+						options?.headers,
+						options?.identity,
+						options?.fetch,
+						cacheSessionId,
+						compat,
+					);
 			let params = buildParams(
 				model,
 				normalizedContext,
@@ -293,8 +304,9 @@ export const stream: StreamFunction<"openai-completions", OpenAICompletionsOptio
 				...(options?.timeoutMs !== undefined ? { timeout: options.timeoutMs } : {}),
 				maxRetries: 0,
 			};
+			const request = () => client.chat.completions.create(params, requestOptions).withResponse();
 			const { data: openaiStream, response } = await retryProviderRequest(
-				() => client.chat.completions.create(params, requestOptions).withResponse(),
+				isPpq ? () => request().catch(rethrowPpqError) : request,
 				{
 					maxRetries: options?.maxRetries,
 					maxRetryDelayMs: options?.maxRetryDelayMs,
@@ -460,6 +472,9 @@ export const stream: StreamFunction<"openai-completions", OpenAICompletionsOptio
 			};
 
 			for await (const chunk of openaiStream) {
+				if (isPpq && chunk?.model !== PPQ_MODEL) {
+					throw new Error(`PPQ encrypted response did not identify ${PPQ_MODEL}.`);
+				}
 				await options?.onProviderStreamEvent?.(chunk, model);
 				if (!chunk || typeof chunk !== "object") continue;
 
@@ -610,7 +625,9 @@ export const stream: StreamFunction<"openai-completions", OpenAICompletionsOptio
 			if (output.stopReason === "aborted") {
 				throw new Error("Request was aborted");
 			}
-			if (!hasFinishReason && !compat.supportsFinishReason) {
+			// A relay can cut an encrypted stream between intact frames. Require a terminal event.
+			const needsFinishReason = isPpq || compat.supportsFinishReason;
+			if (!hasFinishReason && !needsFinishReason) {
 				output.stopReason = output.content.some((block) => block.type === "toolCall") ? "toolUse" : "stop";
 			}
 			if (nativeFinishReason) {
@@ -619,7 +636,7 @@ export const stream: StreamFunction<"openai-completions", OpenAICompletionsOptio
 			if (output.stopReason === "error") {
 				throw new Error(output.errorMessage || "Provider returned an error stop reason");
 			}
-			if ((compat.supportsFinishReason && !hasFinishReason) || output.stopReason === "pending") {
+			if ((needsFinishReason && !hasFinishReason) || output.stopReason === "pending") {
 				throw new Error("Stream ended without finish_reason");
 			}
 
@@ -654,7 +671,7 @@ export const streamSimple: StreamFunction<"openai-completions", SimpleStreamOpti
 	context: TranscriptContext,
 	options?: SimpleStreamOptions,
 ): AssistantMessageEventStream => {
-	getClientApiKey(model.provider, options?.apiKey, options?.headers);
+	getClientApiKey(model, options?.apiKey, options?.headers);
 
 	const base = {
 		...buildBaseOptions(model, context, options, options?.apiKey),
